@@ -118,9 +118,83 @@ def atomic(path, value):
     os.replace(tmp, path)
 
 
+def utf8_env():
+    env = dict(os.environ)
+    if os.name != "nt" and env.get("LC_ALL", "") in ("", "C", "POSIX"):
+        env["LC_ALL"] = "C.UTF-8"
+        env.setdefault("LANG", "C.UTF-8")
+    return env
+
+
+def directory_size(root):
+    total = 0
+    stack = [Path(root)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def parse_lslocks(output):
+    locks = []
+    current = None
+    comment_lines_left = 0
+    comment_buffer = []
+    for raw_line in output.splitlines():
+        if comment_lines_left > 0:
+            comment_buffer.append(raw_line)
+            comment_lines_left -= 1
+            if comment_lines_left == 0 and current is not None:
+                current["comment"] = "\n".join(comment_buffer).strip()
+            continue
+        if not raw_line.strip():
+            if current is not None:
+                locks.append(current)
+                current = None
+                comment_buffer = []
+            continue
+        if raw_line.startswith("Path: "):
+            if current is not None:
+                locks.append(current)
+            current = {"path": raw_line[6:], "token": "", "owner": "", "created": "", "expires": "", "comment": ""}
+            comment_buffer = []
+        elif current is None:
+            continue
+        elif raw_line.startswith("UUID Token: "):
+            current["token"] = raw_line[12:].strip()
+        elif raw_line.startswith("Owner: "):
+            current["owner"] = raw_line[7:].strip()
+        elif raw_line.startswith("Created: "):
+            current["created"] = raw_line[9:].strip()
+        elif raw_line.startswith("Expires: "):
+            current["expires"] = raw_line[9:].strip()
+        elif raw_line.startswith("Comment ("):
+            match = re.match(r"Comment \((\d+) lines?\):", raw_line)
+            comment_lines_left = int(match.group(1)) if match else 0
+            comment_buffer = []
+    if current is not None:
+        if comment_buffer and not current["comment"]:
+            current["comment"] = "\n".join(comment_buffer).strip()
+        locks.append(current)
+    return locks
+
+
 def run(*args, timeout=60):
     try:
-        result = subprocess.run(args, capture_output=True, timeout=timeout)
+        result = subprocess.run(args, capture_output=True, timeout=timeout, env=utf8_env())
     except FileNotFoundError:
         raise Error("未找到应用自带的 Subversion 工具，请检查原生运行库与服务日志", 503)
     except subprocess.TimeoutExpired:
@@ -257,8 +331,10 @@ class Store:
         for folder in (self.root, self.repos, self.root / "config", self.root / "backups"):
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.statefile = self.root / "config" / "state.json"
-        self.state = json.loads(self.statefile.read_text("utf-8")) if self.statefile.exists() else {
-            "admin": None, "users": {}, "repositories": {}}
+        self.state = json.loads(self.statefile.read_text("utf-8")) if self.statefile.exists() else {}
+        self.state.setdefault("admin", None)
+        self.state.setdefault("users", {})
+        self.state.setdefault("repositories", {})
         self.recover_rename()
         # If power was lost between moving a deletion into quarantine and
         # unregistering it, restore that still-registered repository on startup.
@@ -381,19 +457,31 @@ class Store:
             return self.summary(key)
 
     def summary(self, key):
-        path = str(self.repo(key))
+        repo_path = self.repo(key)
+        path = str(repo_path)
         return {"name": key, "revision": int(run("svnlook", "youngest", path).strip()),
                 "uuid": run("svnlook", "uuid", path).strip(),
-                "enabled": self.is_repo_enabled(key)}
+                "enabled": self.is_repo_enabled(key),
+                "size": directory_size(repo_path)}
 
-    def create_repo(self, key):
+    def create_repo(self, key, init_layout=False):
         name(key)
+        if not isinstance(init_layout, bool):
+            raise Error("初始化目录选项必须为布尔值")
         with self.lock:
             dest = self.repos / key
             if key in self.state["repositories"] or dest.exists():
                 raise Error("仓库名已存在", 409)
             run("svnadmin", "create", str(dest))
-            self.configure_repo(dest)
+            try:
+                self.configure_repo(dest)
+                if init_layout:
+                    repo_uri = dest.resolve().as_uri()
+                    run("svn", "mkdir", "--parents", "-m", "Initialize trunk/branches/tags",
+                        f"{repo_uri}/trunk", f"{repo_uri}/branches", f"{repo_uri}/tags")
+            except Exception:
+                shutil.rmtree(dest, ignore_errors=True)
+                raise
             self.state["repositories"][key] = {}
             self.sync()
             return self.summary(key)
@@ -533,11 +621,121 @@ class Store:
             tmp.unlink(missing_ok=True)
             self.backup_lock.release()
 
+    def restore_backup(self, filename, target_name):
+        if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.svndump", filename):
+            raise Error("无效的备份文件名")
+        name(target_name)
+        backup_file = self.root / "backups" / filename
+        if not backup_file.is_file():
+            raise Error("备份不存在", 404)
+        if not self.backup_lock.acquire(blocking=False):
+            raise Error("已有备份或恢复任务正在运行", 409)
+        staging = None
+        try:
+            with self.lock:
+                dest = self.repos / target_name
+                if target_name in self.state["repositories"] or dest.exists():
+                    raise Error("仓库名已存在", 409)
+            staging = Path(tempfile.mkdtemp(prefix=f".fnsvn-restore-{target_name}-", dir=self.repos))
+            staging_repo = staging / target_name
+            run("svnadmin", "create", str(staging_repo))
+            try:
+                with backup_file.open("rb") as stream:
+                    proc = subprocess.run(["svnadmin", "load", "--quiet", str(staging_repo)],
+                                          stdin=stream, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                          timeout=3600, env=utf8_env())
+            except FileNotFoundError:
+                raise Error("未找到应用自带的 Subversion 工具，请检查原生运行库与服务日志", 503)
+            except subprocess.TimeoutExpired:
+                raise Error("恢复备份超时", 504)
+            if proc.returncode:
+                logging.warning("svnadmin load failed: %s", proc.stderr.decode("utf-8", "replace")[:2000])
+                raise Error("恢复备份失败，请确认备份文件完整并查看服务日志", 400)
+            run("svnadmin", "verify", "--quiet", str(staging_repo), timeout=600)
+            self.configure_repo(staging_repo, enabled=True)
+            with self.lock:
+                dest = self.repos / target_name
+                if target_name in self.state["repositories"] or dest.exists():
+                    raise Error("仓库名已存在", 409)
+                promote_repository(staging_repo, dest)
+                self.state["repositories"][target_name] = {}
+                self.sync()
+                return self.summary(target_name)
+        finally:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            self.backup_lock.release()
+
+    def delete_backup(self, filename):
+        if not isinstance(filename, str) or not re.fullmatch(r"[A-Za-z0-9_-]+\.svndump", filename):
+            raise Error("无效的备份文件名")
+        backup_file = self.root / "backups" / filename
+        if not backup_file.is_file():
+            raise Error("备份不存在", 404)
+        if not self.backup_lock.acquire(blocking=False):
+            raise Error("已有备份或恢复任务正在运行", 409)
+        try:
+            backup_file.unlink()
+            return {"ok": True, "filename": filename}
+        finally:
+            self.backup_lock.release()
+
+    def verify(self, key):
+        with self.lock:
+            repo = self.repo(key)
+            revision = int(run("svnlook", "youngest", str(repo)).strip())
+        started = time.monotonic()
+        try:
+            proc = subprocess.run(["svnadmin", "verify", str(repo)], capture_output=True, timeout=600, env=utf8_env())
+        except FileNotFoundError:
+            raise Error("未找到应用自带的 Subversion 工具，请检查原生运行库与服务日志", 503)
+        except subprocess.TimeoutExpired:
+            raise Error("仓库完整性校验超时", 504)
+        duration_ms = int((time.monotonic() - started) * 1000)
+        stdout = proc.stdout.decode("utf-8", "replace").strip()
+        stderr = proc.stderr.decode("utf-8", "replace").strip()
+        combined = "\n".join(part for part in (stdout, stderr) if part)
+        if len(combined) > 12000:
+            combined = "...（仅保留最后部分输出）\n" + combined[-12000:]
+        return {
+            "name": key,
+            "ok": proc.returncode == 0,
+            "revision": revision,
+            "durationMs": duration_ms,
+            "output": combined,
+        }
+
+    def list_locks(self, key):
+        with self.lock:
+            repo = self.repo(key)
+        output = run("svnadmin", "lslocks", str(repo))
+        return {"locks": parse_lslocks(output)}
+
+    def remove_locks(self, key, paths):
+        if not isinstance(paths, list) or not paths or len(paths) > 200:
+            raise Error("请选择需要解锁的文件路径")
+        cleaned = []
+        seen = set()
+        for item in paths:
+            if not isinstance(item, str) or not item.startswith("/") or any(ord(c) < 32 for c in item):
+                raise Error("锁定文件路径无效")
+            if item not in seen:
+                seen.add(item)
+                cleaned.append(item)
+        with self.lock:
+            repo = self.repo(key)
+            for i in range(0, len(cleaned), 50):
+                run("svnadmin", "rmlocks", str(repo), *cleaned[i:i + 50])
+            output = run("svnadmin", "lslocks", str(repo))
+        return {"removed": cleaned, "locks": parse_lslocks(output)}
+
 
 def current_settings(server):
+    has_admin = bool(server.store.state.get("admin"))
     return {"repositoriesPath": str(server.store.repos), "svnHost": server.svn_host, "svnPort": server.svn_port,
             "webAuthRequired": server.auth_required,
-            "setupRequired": server.auth_required and not bool(server.store.state["admin"])}
+            "hasAdmin": has_admin,
+            "setupRequired": server.auth_required and not has_admin}
 
 
 def pause_svn(server):
@@ -634,7 +832,7 @@ def delete_repository(server, key, confirmation):
     store = server.store
     if not server.settings_lock.acquire(blocking=False):
         raise Error("已有仓库任务进行中，请稍后重试", 409)
-    moved, removed, archive = False, False, None
+    removed = False
     original_permissions = None
     original_paths = None
     original_disabled = False
@@ -650,23 +848,6 @@ def delete_repository(server, key, confirmation):
             original_paths = store.state.get("path_permissions", {}).get(key)
             original_disabled = not store.is_repo_enabled(key)
             pause_svn(server)
-            parent = store.root / "deleted" / (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + secrets.token_hex(6))
-            parent.mkdir(parents=True, mode=0o700)
-            archive = parent / key
-            atomic(parent / "metadata.json", json.dumps({"name": key, "originalPath": str(source),
-                                                         "permissions": original_permissions, "pathPermissions": original_paths,
-                                                         "enabled": not original_disabled}, ensure_ascii=False, indent=2))
-            try:
-                promote_repository(source, archive)
-                moved = True
-            except OSError as exc:
-                if exc.errno != errno.EXDEV:
-                    raise
-                # Across volumes, copy first; no original files are removed
-                # until the archived UUID and revision have been checked.
-                _, revision = copy_repository(source, archive)
-                if revision != int(run("svnlook", "youngest", str(source)).strip()):
-                    raise Error("回收副本版本校验失败，原仓库未删除", 500)
             del store.state["repositories"][key]
             store.state.get("path_permissions", {}).pop(key, None)
             if original_disabled:
@@ -676,23 +857,16 @@ def delete_repository(server, key, confirmation):
             removed = True
             store.sync()
             warning = ""
-            if not moved:
-                # The exact non-symlink direct child was checked above. The
-                # verified archive is outside the directory served by SVN.
-                if source.is_symlink() or source.resolve().parent != store.repos.resolve():
-                    warning = "原目录路径发生变化，未清理；回收副本已保留"
-                else:
-                    try:
-                        shutil.rmtree(source)
-                    except OSError:
-                        warning = "仓库已移出管理，回收副本已保留，但原目录有残留，请核对后清理"
-            return {"ok": True, "archivedPath": str(archive), "warning": warning}
+            try:
+                shutil.rmtree(source)
+            except OSError:
+                warning = "仓库已移出管理，但部分文件清理失败，请手动检查仓库目录"
+            return {"ok": True, "warning": warning}
     except BaseException:
-        if moved and archive is not None:
-            promote_repository(archive, store.repos / key)
-        if removed and original_permissions is not None:
+        if removed and original_permissions is not None and (store.repos / key / "format").is_file():
             store.state["repositories"][key] = original_permissions
-            if original_paths is not None: store.state.setdefault("path_permissions", {})[key] = original_paths
+            if original_paths is not None:
+                store.state.setdefault("path_permissions", {})[key] = original_paths
             if original_disabled:
                 disabled = set(store.state.get("disabled_repositories", []))
                 disabled.add(key)
@@ -899,7 +1073,7 @@ def save_settings(server, body):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "FnSVN/0.7.5"
+    server_version = "FnSVN/0.7.9"
 
     def log_message(self, fmt, *args):
         # Do not log cookies, credentials or request bodies.
@@ -1037,6 +1211,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, current_settings(self.server))
         if parts == ["api", "settings"] and method == "PUT":
             return self.send(200, save_settings(self.server, self.body()))
+        if parts == ["api", "admin", "password"] and method == "POST":
+            body = self.body()
+            current_secret = body.get("currentPassword", "")
+            new_secret = password(body.get("newPassword"))
+            with self.store.lock:
+                admin = self.store.state.get("admin")
+                if not admin:
+                    raise Error("尚未初始化 Web 管理员账户", 400)
+                if not isinstance(current_secret, str) or len(current_secret) > 128:
+                    raise Error("当前密码错误", 401)
+                current_hash = hashlib.scrypt(current_secret.encode(), salt=bytes.fromhex(admin["salt"]), n=16384, r=8, p=1).hex()
+                if not hmac.compare_digest(current_hash, admin["hash"]):
+                    raise Error("当前密码错误", 401)
+                salt = secrets.token_hex(16)
+                digest = hashlib.scrypt(new_secret.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
+                self.store.state["admin"] = {"username": admin["username"], "salt": salt, "hash": digest}
+                self.store.sync()
+            return self.send(200, {"ok": True})
         if parts == ["api", "logout"] and method == "POST":
             if not self.server.auth_required:
                 return self.send(200, {"ok": True, "authRequired": False})
@@ -1054,11 +1246,13 @@ class Handler(BaseHTTPRequestHandler):
             with self.store.lock:
                 return self.send(200, {"repositories": [self.store.summary(k) for k in self.store.state["repositories"]],
                                       "users": [{"name": u} for u in self.store.state["users"]],
+                                      "groups": self.store.state.get("groups", {}),
                                       "svnAvailable": self.store.available(), "svnPort": self.server.svn_port,
                                       "repositoriesPath": str(self.store.repos), "svnHost": self.server.svn_host,
                                       "webAuthRequired": self.server.auth_required})
         if parts == ["api", "repositories"] and method == "POST":
-            return self.send(201, self.store.create_repo(self.body().get("name")))
+            body = self.body()
+            return self.send(201, self.store.create_repo(body.get("name"), body.get("initLayout", False)))
         if parts == ["api", "repositories", "scan"] and method == "POST":
             body = self.body()
             with self.store.lock:
@@ -1087,6 +1281,25 @@ class Handler(BaseHTTPRequestHandler):
                     perms.pop(username, None)
                 self.store.sync()
             return self.send(200, {"ok": True})
+        if parts == ["api", "groups"] and method == "PUT":
+            body = self.body()
+            groups = body.get("groups")
+            with self.store.lock:
+                users = self.store.state["users"]
+                if not isinstance(groups, dict):
+                    raise Error("无效的用户组配置")
+                for group, members in groups.items():
+                    name(group)
+                    if not isinstance(members, list) or any(not isinstance(u, str) or u not in users for u in members) or len(set(members)) != len(members):
+                        raise Error("用户组成员无效")
+                for existing in self.store.state.get("path_permissions", {}).values():
+                    if any(u.startswith("@") and u[1:] not in groups for rules in existing.values() for u in rules):
+                        raise Error("仍有仓库子目录使用被删除的用户组，请先移除对应授权")
+                if any(u.startswith("@") and u[1:] not in groups for rules in self.store.state["repositories"].values() for u in rules):
+                    raise Error("仍有仓库根目录使用被删除的用户组，请先移除对应授权")
+                self.store.state["groups"] = groups
+                self.store.sync()
+            return self.send(200, {"groups": groups})
         if len(parts) >= 3 and parts[:2] == ["api", "repositories"]:
             key = parts[2]
             with self.store.lock:
@@ -1134,20 +1347,24 @@ class Handler(BaseHTTPRequestHandler):
                         path = path.rsplit("/", 1)[0] or "/"
             if len(parts) == 4 and parts[3] == "access-rules" and method == "PUT":
                 body = self.body()
-                groups, paths = body.get("groups"), body.get("paths")
+                has_groups = "groups" in body
+                paths = body.get("paths")
                 with self.store.lock:
                     users = self.store.state["users"]
+                    groups = body.get("groups") if has_groups else self.store.state.get("groups", {})
                     if not isinstance(groups, dict) or not isinstance(paths, dict): raise Error("无效的权限配置")
-                    for group, members in groups.items():
-                        name(group)
-                        if not isinstance(members, list) or any(not isinstance(u, str) or u not in users for u in members) or len(set(members)) != len(members): raise Error("用户组成员无效")
+                    if has_groups:
+                        for group, members in groups.items():
+                            name(group)
+                            if not isinstance(members, list) or any(not isinstance(u, str) or u not in users for u in members) or len(set(members)) != len(members): raise Error("用户组成员无效")
                     for path, rules in paths.items():
                         if not isinstance(path, str) or not path.startswith("/") or path == "/" or path.endswith("/") or any(c in path for c in "[]\\\n\r") or any(ord(c) < 32 for c in path) or any(x in ("", ".", "..") for x in path[1:].split("/")): raise Error("子目录路径无效")
                         if not isinstance(rules, dict) or any((u not in users and not (u.startswith("@") and u[1:] in groups)) or v not in ("", "r", "rw") for u, v in rules.items()): raise Error("授权对象或权限无效")
-                    for repo, existing in self.store.state.get("path_permissions", {}).items():
-                        if repo != key and any(u.startswith("@") and u[1:] not in groups for rules in existing.values() for u in rules): raise Error("其他仓库仍使用被删除的用户组")
-                    if any(u.startswith("@") and u[1:] not in groups for rules in self.store.state["repositories"].values() for u in rules): raise Error("仓库根目录仍使用被删除的用户组")
-                    self.store.state["groups"] = groups
+                    if has_groups:
+                        for repo, existing in self.store.state.get("path_permissions", {}).items():
+                            if repo != key and any(u.startswith("@") and u[1:] not in groups for rules in existing.values() for u in rules): raise Error("其他仓库仍使用被删除的用户组")
+                        if any(u.startswith("@") and u[1:] not in groups for rules in self.store.state["repositories"].values() for u in rules): raise Error("仓库根目录仍使用被删除的用户组")
+                        self.store.state["groups"] = groups
                     self.store.state.setdefault("path_permissions", {})[key] = paths
                     self.store.sync()
                 return self.send(200, {"ok": True})
@@ -1169,11 +1386,35 @@ class Handler(BaseHTTPRequestHandler):
                         except ValueError as exc:
                             raise Error(str(exc)) from exc
                         return self.send(200, result)
+            if len(parts) == 5 and parts[3] == "commit-rules" and parts[4] == "test-notify" and method == "POST":
+                body = self.body()
+                try:
+                    result = commit_rules.test_notification(key, body.get("notificationUrl", ""))
+                except ValueError as exc:
+                    raise Error(str(exc)) from exc
+                return self.send(200, result)
             if len(parts) == 4 and parts[3] == "backup" and method == "POST":
                 return self.send(201, self.store.backup(key))
+            if len(parts) == 4 and parts[3] == "verify" and method == "POST":
+                return self.send(200, self.store.verify(key))
+            if len(parts) == 4 and parts[3] == "locks" and method == "GET":
+                return self.send(200, self.store.list_locks(key))
+            if len(parts) == 5 and parts[3] == "locks" and parts[4] == "unlock" and method == "POST":
+                return self.send(200, self.store.remove_locks(key, self.body().get("paths")))
         if parts == ["api", "backups"] and method == "GET":
-            return self.send(200, {"backups": [{"filename": p.name, "size": p.stat().st_size} for p in
-                                             sorted((self.store.root / "backups").glob("*.svndump"), reverse=True)]})
+            items = []
+            for p in sorted((self.store.root / "backups").glob("*.svndump"), key=lambda f: f.stat().st_mtime, reverse=True):
+                st = p.stat()
+                items.append({
+                    "filename": p.name,
+                    "size": st.st_size,
+                    "createdAt": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
+                })
+            return self.send(200, {"backups": items})
+        if len(parts) == 4 and parts[:2] == ["api", "backups"] and parts[3] == "restore" and method == "POST":
+            return self.send(201, self.store.restore_backup(parts[2], self.body().get("name")))
+        if len(parts) == 3 and parts[:2] == ["api", "backups"] and method == "DELETE":
+            return self.send(200, self.store.delete_backup(parts[2]))
         if len(parts) == 3 and parts[:2] == ["api", "backups"] and method == "GET":
             filename = parts[2]
             if not re.fullmatch(r"[A-Za-z0-9_-]+\.svndump", filename):

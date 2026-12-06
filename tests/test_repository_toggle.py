@@ -189,10 +189,10 @@ class RepositoryToggleIntegrationTests(unittest.TestCase):
 
         status, deleted = self.client.request("DELETE", "/api/repositories/archived", {"confirmName": "archived"})
         self.assertEqual(200, status)
+        self.assertTrue(deleted.get("ok"))
         state = json.loads((self.data / "config" / "state.json").read_text("utf-8"))
         self.assertEqual([], state.get("disabled_repositories"))
-        metadata = json.loads((Path(deleted["archivedPath"]).parent / "metadata.json").read_text("utf-8"))
-        self.assertFalse(metadata["enabled"])
+        self.assertFalse((self.data / "repos" / "archived").exists())
 
 
 class RepositoryToggleStartupTests(unittest.TestCase):

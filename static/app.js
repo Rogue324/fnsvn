@@ -162,24 +162,105 @@ function renderRepositoryCards(filter) {
     return;
   }
   target.classList.remove('is-empty');
-  target.innerHTML = repos.map(repo => `<article class="repo-card${repo.enabled === false ? ' is-disabled' : ''}" tabindex="0" role="link" data-card-repo="${esc(repo.name)}" aria-label="管理仓库 ${esc(repo.name)}"><div class="repo-card-top"><span class="folder-icon">${icon("folder")}</span><div class="repo-card-top-right">${repoToggleButton(repo.name, repo.enabled)}<span class="revision-badge">r${esc(repo.revision)}</span></div></div><h3>${esc(repo.name)}</h3><p class="repo-description">${repo.enabled === false ? '已停用 · 禁止 SVN 客户端读写' : 'SUBVERSION REPOSITORY'}</p>${urlBox(repo.name)}<div class="repo-actions"><button class="text-button" data-repo="${esc(repo.name)}">浏览仓库 <span>→</span></button><button class="text-button" data-permissions="${esc(repo.name)}">访问权限</button><button class="text-button" data-rename-repo="${esc(repo.name)}">改名</button><button class="text-button danger-text" data-delete-repo="${esc(repo.name)}">删除</button></div></article>`).join('');
+  target.innerHTML = repos.map(repo => `<article class="repo-card${repo.enabled === false ? ' is-disabled' : ''}" tabindex="0" role="link" data-card-repo="${esc(repo.name)}" aria-label="管理仓库 ${esc(repo.name)}"><div class="repo-card-top"><span class="folder-icon">${icon("folder")}</span><div class="repo-card-top-right">${repoToggleButton(repo.name, repo.enabled)}<span class="size-badge" title="磁盘占用">${esc(formatSize(repo.size))}</span><span class="revision-badge">r${esc(repo.revision)}</span></div></div><h3>${esc(repo.name)}</h3><p class="repo-description">${repo.enabled === false ? '已停用 · 禁止 SVN 客户端读写' : 'SUBVERSION REPOSITORY'}</p>${urlBox(repo.name)}<div class="repo-actions"><button class="text-button" data-repo="${esc(repo.name)}">浏览仓库 <span>→</span></button><button class="text-button" data-permissions="${esc(repo.name)}">访问权限</button><button class="text-button" data-rename-repo="${esc(repo.name)}">改名</button><button class="text-button danger-text" data-delete-repo="${esc(repo.name)}">删除</button></div></article>`).join('');
 }
 
 function renderUsers() {
   const users = state.overview.users;
-  content().innerHTML = `<div class="notice">SVN 账户用于客户端检出、更新和提交，与 Web 管理员账户独立。创建账户后，请在仓库的「访问权限」中授予读取或读写权限。</div><div class="section-toolbar"><h2>客户端账户 <span>${users.length} 个账户</span></h2><span class="muted">按仓库独立授权</span></div>${users.length ? `<div class="data-panel table-scroll"><table><thead><tr><th>账户名称</th><th>账户类型</th><th>操作</th></tr></thead><tbody>${users.map(user => `<tr><td><span class="user-symbol">${esc(user.name.slice(0, 1).toUpperCase())}</span><strong>${esc(user.name)}</strong></td><td><span class="tag">SVN 客户端</span></td><td><button class="text-button user-password-button" data-reset-password="${esc(user.name)}">修改密码</button><button class="text-button danger-text" data-delete-user="${esc(user.name)}">删除账户</button></td></tr>`).join('')}</tbody></table></div>` : emptyState('♙', '还没有 SVN 账户', '为需要访问仓库的成员创建账户。', '<button class="button primary" data-action="create-user">＋ 新建账户</button>')}`;
+  const groups = structuredClone(state.overview.groups || {});
+  content().innerHTML = `<div class="notice">SVN 账户用于客户端检出、更新和提交，与 Web 管理员账户独立。创建账户和用户组后，请在各仓库的「访问权限」中授予读取或读写权限。</div><div class="section-toolbar"><h2>客户端账户 <span>${users.length} 个账户</span></h2><span class="muted">按仓库独立授权</span></div>${users.length ? `<div class="data-panel table-scroll"><table><thead><tr><th>账户名称</th><th>账户类型</th><th>操作</th></tr></thead><tbody>${users.map(user => `<tr><td><span class="user-symbol">${esc(user.name.slice(0, 1).toUpperCase())}</span><strong>${esc(user.name)}</strong></td><td><span class="tag">SVN 客户端</span></td><td><button class="text-button user-password-button" data-reset-password="${esc(user.name)}">修改密码</button><button class="text-button danger-text" data-delete-user="${esc(user.name)}">删除账户</button></td></tr>`).join('')}</tbody></table></div>` : emptyState('♙', '还没有 SVN 账户', '为需要访问仓库的成员创建账户。', '<button class="button primary" data-action="create-user">＋ 新建账户</button>')}<form id="groups-editor" class="access-card data-panel"><div class="access-card-heading"><div><h2>用户组</h2><p>用户组在所有仓库共享。将 SVN 账户加入用户组，便于在各仓库统一授权。</p></div><button class="button small" type="button" data-add-group>＋ 新建用户组</button></div><div id="group-list"></div><div class="access-actions"><span class="access-unsaved">更改后请保存，才会影响实际访问权限。</span><button class="button primary" type="submit">保存用户组</button></div></form>`;
+  const editor = $('#groups-editor');
+  const groupList = $('#group-list', editor);
+  function drawGroups() {
+    const names = Object.keys(groups);
+    groupList.innerHTML = names.length ? names.map(g => `<div class="access-item"><div class="access-item-head"><strong>@${esc(g)}</strong><button class="text-button danger-text" type="button" data-delete-group="${esc(g)}">删除用户组</button></div><div class="access-members">${users.length ? users.map(u => `<label class="access-member"><input type="checkbox" data-group="${esc(g)}" value="${esc(u.name)}"${groups[g].includes(u.name) ? ' checked' : ''}>${esc(u.name)}</label>`).join('') : '<span class="access-muted">暂无 SVN 账户</span>'}</div></div>`).join('') : '<div class="access-empty">还没有用户组。创建用户组后，可以为一组账户在多个仓库中统一授权。</div>';
+    groupList.querySelectorAll('[data-group]').forEach(input => input.addEventListener('change', () => {
+      const members = groups[input.dataset.group];
+      if (input.checked) {
+        if (!members.includes(input.value)) members.push(input.value);
+      } else {
+        groups[input.dataset.group] = members.filter(u => u !== input.value);
+      }
+    }));
+    groupList.querySelectorAll('[data-delete-group]').forEach(button => button.addEventListener('click', () => {
+      delete groups[button.dataset.deleteGroup];
+      drawGroups();
+    }));
+  }
+  editor.querySelector('[data-add-group]').onclick = () => openModal('新建用户组', '<label>用户组名称<input name="group" required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}" placeholder="例如 developers"></label><p class="field-help">以英文字母开头，可包含字母、数字、连字符和下划线。</p>', async values => {
+    const group = values.group.trim();
+    if (Object.hasOwn(groups, group)) throw new Error('用户组已存在');
+    groups[group] = [];
+    drawGroups();
+  });
+  editor.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = editor.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      const result = await api('/api/groups', { method: 'PUT', body: { groups } });
+      state.overview.groups = result.groups || groups;
+      toast('用户组已保存');
+      renderUsers();
+    } catch (error) {
+      toast(error.message, true);
+      renderUsers();
+    } finally {
+      button.disabled = false;
+    }
+  });
+  drawGroups();
 }
 
 function formatSize(size) {
   const value = Number(size);
-  if (!Number.isFinite(value)) return '—';
+  if (!Number.isFinite(value) || value < 0) return '—';
   if (value < 1024) return `${value} B`;
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(1)} MB`;
+  return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 function renderBackups(backups) {
-  content().innerHTML = `<div class="notice">在仓库详情中创建备份。备份文件包含仓库的 SVN dump 版本历史，可下载到其他设备保存；备份不包含账户密码和访问权限配置。</div><div class="section-toolbar"><h2>备份文件 <span>${backups.length} 个文件</span></h2></div>${backups.length ? `<div class="data-panel table-scroll"><table><thead><tr><th>文件名称</th><th>文件大小</th><th>操作</th></tr></thead><tbody>${backups.map(backup => `<tr><td><strong>${esc(backup.filename)}</strong></td><td>${formatSize(backup.size)}</td><td><a class="button small" href="${appUrl(`/api/backups/${segment(backup.filename)}`)}" download>下载备份</a></td></tr>`).join('')}</tbody></table></div>` : emptyState('◷', '尚无备份', '打开一个仓库，点击「创建备份」保存完整版本历史。')}`;
+  content().innerHTML = `<div class="notice">在仓库详情中创建备份。备份文件包含仓库的 SVN dump 版本历史，可下载保存、直接恢复为新仓库或删除释放空间；备份不包含账户密码和访问权限配置。</div><div class="section-toolbar"><h2>备份文件 <span>${backups.length} 个文件</span></h2></div>${backups.length ? `<div class="data-panel table-scroll"><table><thead><tr><th>文件名称</th><th>创建时间</th><th>文件大小</th><th>操作</th></tr></thead><tbody>${backups.map(backup => `<tr><td><strong>${esc(backup.filename)}</strong></td><td>${esc(formatDate(backup.createdAt))}</td><td>${formatSize(backup.size)}</td><td><div class="backup-actions"><a class="button small" href="${appUrl(`/api/backups/${segment(backup.filename)}`)}" download>下载备份</a><button type="button" class="button small primary" data-restore-backup="${esc(backup.filename)}">恢复为新仓库</button><button type="button" class="button small danger" data-delete-backup="${esc(backup.filename)}">删除</button></div></td></tr>`).join('')}</tbody></table></div>` : emptyState('◷', '尚无备份', '打开一个仓库，点击「创建备份」保存完整版本历史。')}`;
+}
+
+function deleteBackup(filename) {
+  $('#modal-title').textContent = '删除备份文件';
+  $('#modal-body').innerHTML = `<div class="notice warning">确定永久删除备份文件 <code>${esc(filename)}</code>？删除后无法恢复。</div><div class="modal-actions"><button type="button" class="button" data-close-modal>取消</button><button type="button" class="button danger" id="confirm-delete-backup">确认删除</button></div><p class="form-error" id="modal-error" role="alert"></p>`;
+  $('#modal').showModal();
+  $('#confirm-delete-backup').onclick = async event => {
+    event.currentTarget.disabled = true;
+    try {
+      await api(`/api/backups/${segment(filename)}`, { method: 'DELETE' });
+      $('#modal').close();
+      toast('备份文件已删除');
+      const data = await api('/api/backups');
+      if (state.view === 'backups') renderBackups(data.backups);
+    } catch (error) {
+      $('#modal-error').textContent = error.message;
+      event.currentTarget.disabled = false;
+    }
+  };
+}
+
+function restoreBackup(filename) {
+  const baseMatch = filename.match(/^([A-Za-z][A-Za-z0-9_-]*?)(?:-\d{8}T\d{6}Z-[0-9a-f]+)?\.svndump$/i);
+  const suggested = baseMatch ? `${baseMatch[1].slice(0, 54)}-restored` : 'restored-repo';
+  openModal('恢复备份为新仓库', `<div class="notice">将从 <code>${esc(filename)}</code> 恢复并校验（svnadmin load + verify）为一个全新仓库，不会覆盖已有仓库。恢复完成后请为 SVN 账户重新设置访问权限。</div><label>新仓库名称<input name="name" value="${esc(suggested)}" required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}" autocomplete="off"></label><p class="field-help">以英文字母开头，可包含字母、数字、连字符和下划线，最多 64 个字符。</p><p class="field-help" id="backup-restore-status" role="status"></p>`, async values => {
+    const targetName = values.name.trim();
+    setRepositoryBusy(true);
+    $('#backup-restore-status').textContent = '正在恢复并校验版本历史，大仓库可能需要数分钟，请勿关闭页面…';
+    try {
+      const restored = await api(`/api/backups/${segment(filename)}/restore`, { method: 'POST', body: { name: targetName } });
+      await refreshOverview();
+      setRepositoryBusy(false);
+      toast(`备份已恢复为新仓库「${restored.name}」，请设置访问权限`);
+      await openRepository(restored.name, 'permissions');
+    } finally { setRepositoryBusy(false); }
+  });
+  const submit = $('#modal-form [data-modal-submit]');
+  if (submit) submit.textContent = '开始恢复';
 }
 
 async function openRepository(name, tab = 'files', path = '') {
@@ -200,11 +281,71 @@ async function openRepository(name, tab = 'files', path = '') {
 function renderDetail() {
   const detail = state.detail;
   const enabled = detail.enabled !== false;
-  content().innerHTML = `<div class="detail-toolbar"><div class="detail-heading"><span class="folder-icon${enabled ? '' : ' is-disabled'}">${icon("folder")}</span><div><h2>${esc(detail.name)}</h2><div class="detail-meta"><span class="detail-status ${enabled ? 'is-enabled' : 'is-disabled'}">${enabled ? '已启用' : '已停用'}</span><span>最新版本 r${esc(detail.revision)}</span><span>UUID ${esc(detail.uuid)}</span></div></div></div><div class="detail-actions">${repoToggleButton(detail.name, enabled)}<button class="button small" data-action="back">← 所有仓库</button><button class="button small" data-backup="${esc(detail.name)}">创建备份</button><button class="button small" data-rename-repo="${esc(detail.name)}">改名</button><button class="button small danger" data-delete-repo="${esc(detail.name)}">删除仓库</button></div></div>${enabled ? '' : '<div class="notice warning repo-disabled-banner" role="status">当前仓库已停用：SVN 客户端已完全禁止检出、更新与提交。原有访问权限已保留，重新启用后自动恢复；Web 控制台仍可浏览文件、查看历史与创建备份。</div>'}<div class="detail-url">${urlBox(detail.name)}</div><div class="tabs"><button class="tab ${state.tab === 'files' ? 'active' : ''}" data-tab="files">文件浏览</button><button class="tab ${state.tab === 'log' ? 'active' : ''}" data-tab="log">提交日志</button><button class="tab ${state.tab === 'activity' ? 'active' : ''}" data-tab="activity">提交热力图</button><button class="tab ${state.tab === 'permissions' ? 'active' : ''}" data-tab="permissions">访问权限</button></div><div id="detail-content"></div>`;
+  content().innerHTML = `<div class="detail-toolbar"><div class="detail-heading"><span class="folder-icon${enabled ? '' : ' is-disabled'}">${icon("folder")}</span><div><h2>${esc(detail.name)}</h2><div class="detail-meta"><span class="detail-status ${enabled ? 'is-enabled' : 'is-disabled'}">${enabled ? '已启用' : '已停用'}</span><span>最新版本 r${esc(detail.revision)}</span><span>占用 ${esc(formatSize(detail.size))}</span><span>UUID ${esc(detail.uuid)}</span></div></div></div><div class="detail-actions">${repoToggleButton(detail.name, enabled)}<button class="button small" data-action="back">← 所有仓库</button><button class="button small" data-verify="${esc(detail.name)}">仓库体检</button><button class="button small" data-backup="${esc(detail.name)}">创建备份</button><button class="button small" data-rename-repo="${esc(detail.name)}">改名</button><button class="button small danger" data-delete-repo="${esc(detail.name)}">删除仓库</button></div></div>${enabled ? '' : '<div class="notice warning repo-disabled-banner" role="status">当前仓库已停用：SVN 客户端已完全禁止检出、更新与提交。原有访问权限已保留，重新启用后自动恢复；Web 控制台仍可浏览文件、查看历史与创建备份。</div>'}<div class="detail-url">${urlBox(detail.name)}</div><div class="tabs"><button class="tab ${state.tab === 'files' ? 'active' : ''}" data-tab="files">文件浏览</button><button class="tab ${state.tab === 'log' ? 'active' : ''}" data-tab="log">提交日志</button><button class="tab ${state.tab === 'activity' ? 'active' : ''}" data-tab="activity">提交热力图</button><button class="tab ${state.tab === 'locks' ? 'active' : ''}" data-tab="locks">文件锁</button><button class="tab ${state.tab === 'permissions' ? 'active' : ''}" data-tab="permissions">访问权限</button></div><div id="detail-content"></div>`;
   if (state.tab === 'files') renderFiles();
   else if (state.tab === 'log') renderLog();
   else if (state.tab === 'activity') renderActivity();
+  else if (state.tab === 'locks') renderLocks();
   else renderPermissions();
+}
+
+function renderLocks() {
+  const panel = $('#detail-content');
+  const repo = state.detail.name;
+  const generation = state.generation;
+  panel.innerHTML = '<div class="inline-loading"><span class="spinner"></span>正在读取文件锁…</div>';
+  async function load() {
+    try {
+      const data = await api(`${repoApi(repo)}/locks`);
+      if (generation !== state.generation || state.tab !== 'locks' || !state.detail || state.detail.name !== repo) return;
+      const locks = data.locks || [];
+      panel.innerHTML = `<div class="data-panel"><div class="locks-toolbar"><div><strong>当前锁定文件</strong> <span class="muted">${locks.length} 个</span></div><div class="locks-toolbar-actions"><button type="button" class="button small" data-refresh-locks>刷新</button>${locks.length ? '<button type="button" class="button small danger" data-unlock-all>全部强制解锁</button>' : ''}</div></div>${locks.length ? `<div class="table-scroll"><table><thead><tr><th>文件路径</th><th>锁定人</th><th>锁定时间</th><th>备注</th><th>操作</th></tr></thead><tbody>${locks.map(lock => `<tr><td class="lock-path"><code>${esc(lock.path)}</code></td><td>${esc(lock.owner || '—')}</td><td>${esc(lock.created || '—')}</td><td>${esc(lock.comment || '—')}</td><td><button type="button" class="text-button danger-text" data-unlock-path="${esc(lock.path)}">强制解锁</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="table-empty">当前仓库没有被锁定的文件。</p>'}</div><p class="field-help browser-help">强制解锁会立即移除服务端文件锁（svnadmin rmlocks），其他成员即可重新锁定或提交该文件。</p>`;
+      $('[data-refresh-locks]', panel).onclick = () => { panel.innerHTML = '<div class="inline-loading"><span class="spinner"></span>正在读取文件锁…</div>'; load(); };
+      const confirmUnlock = (paths, title, message) => {
+        $('#modal-title').textContent = title;
+        $('#modal-body').innerHTML = `<p class="muted">${message}</p><div class="modal-actions"><button type="button" class="button" data-close-modal>取消</button><button type="button" class="button danger" id="confirm-unlock">确认解锁</button></div><p class="form-error" id="modal-error" role="alert"></p>`;
+        $('#modal').showModal();
+        $('#confirm-unlock').onclick = async event => {
+          event.currentTarget.disabled = true;
+          try {
+            await api(`${repoApi(repo)}/locks/unlock`, { method: 'POST', body: { paths } });
+            $('#modal').close();
+            toast(`已强制解锁 ${paths.length} 个文件`);
+            load();
+          } catch (error) {
+            $('#modal-error').textContent = error.message;
+            event.currentTarget.disabled = false;
+          }
+        };
+      };
+      const allBtn = $('[data-unlock-all]', panel);
+      if (allBtn) {
+        allBtn.onclick = () => confirmUnlock(locks.map(l => l.path), '全部强制解锁', `确定强制移除仓库「${esc(repo)}」中的全部 ${locks.length} 个文件锁？`);
+      }
+      panel.querySelectorAll('[data-unlock-path]').forEach(btn => {
+        btn.onclick = () => confirmUnlock([btn.dataset.unlockPath], '强制解锁文件', `确定强制解锁 <code>${esc(btn.dataset.unlockPath)}</code>？`);
+      });
+    } catch (error) {
+      if (generation === state.generation && state.tab === 'locks') panel.innerHTML = `<div class="notice warning">${esc(error.message)}</div>`;
+    }
+  }
+  load();
+}
+
+async function verifyRepository(name, triggerButton) {
+  if (state.repositoryBusy || state.settingsSaving) { toast('正在处理其他操作，请等待完成'); return; }
+  if (triggerButton) { triggerButton.disabled = true; triggerButton.textContent = '正在校验…'; }
+  try {
+    const result = await api(`${repoApi(name)}/verify`, { method: 'POST' });
+    const seconds = (result.durationMs / 1000).toFixed(2);
+    $('#modal-title').textContent = `仓库体检 · ${result.name}`;
+    $('#modal-body').innerHTML = `<div class="notice ${result.ok ? '' : 'warning'}">${result.ok ? `完整性校验通过（r0 – r${esc(result.revision)}，耗时 ${esc(seconds)} 秒）。` : `完整性校验发现异常（耗时 ${esc(seconds)} 秒），请立即检查输出并做好备份。`}</div><pre class="verify-output">${esc(result.output || '（无输出）')}</pre><div class="modal-actions"><button type="button" class="button primary" data-close-modal>关闭</button></div>`;
+    $('#modal').showModal();
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    if (triggerButton) { triggerButton.disabled = false; triggerButton.textContent = '仓库体检'; }
+  }
 }
 
 function renderFiles() {
@@ -294,38 +435,116 @@ function renderActivity() {
 
 function renderPermissions() {
   const users = state.overview.users;
-  const permissions = state.detail.permissions || {};
-  const groups = structuredClone(state.detail.groups || {});
-  const paths = structuredClone(state.detail.pathPermissions || {});
+  const savedRoot = structuredClone(state.detail.permissions || {});
+  const rootPerms = structuredClone(savedRoot);
+  const groups = structuredClone(state.detail.groups || state.overview.groups || {});
+  const savedPaths = structuredClone(state.detail.pathPermissions || {});
+  const paths = structuredClone(savedPaths);
   const panel = $('#detail-content');
+  const enabled = state.detail.enabled !== false;
+  const permLabel = p => p === 'rw' ? '读写' : p === 'r' ? '只读' : '无权限';
   const permOptions = value => `<option value=""${value === '' ? ' selected' : ''}>无权限</option><option value="r"${value === 'r' ? ' selected' : ''}>只读</option><option value="rw"${value === 'rw' ? ' selected' : ''}>读写</option>`;
+  const rootPermOptions = value => `<option value="r"${value === 'r' ? ' selected' : ''}>只读</option><option value="rw"${value === 'rw' ? ' selected' : ''}>读写</option>`;
   const principalLabel = name => name.startsWith('@') ? `用户组 ${name}` : `账户 ${name}`;
-  panel.innerHTML = `<div class="notice">根目录权限适用于整个仓库；子目录可单独配置。未授权账户和匿名访问默认被拒绝。</div>
-    <section class="access-card data-panel"><div class="access-card-heading"><div><h2>仓库根目录权限</h2><p>设置账户和用户组在仓库根目录的权限。</p></div></div>${users.length ? `<form id="permissions-form"><div class="table-scroll"><table><thead><tr><th>账户或用户组</th><th>权限</th></tr></thead><tbody>${users.map(u => `<tr><td><strong>${esc(u.name)}</strong><span class="access-badge">账户</span></td><td><select data-permission-user="${esc(u.name)}" aria-label="${esc(u.name)} 的根目录权限">${permOptions(permissions[u.name] || '')}</select></td></tr>`).join('')}${Object.keys(groups).map(g => `<tr><td><strong>@${esc(g)}</strong><span class="access-badge">用户组</span></td><td><select data-permission-user="@${esc(g)}" aria-label="${esc(g)} 用户组的根目录权限">${permOptions(permissions['@' + g] || '')}</select></td></tr>`).join('')}</tbody></table></div><div class="access-actions"><button class="button primary" type="submit">保存权限设置</button></div></form>` : `<div class="access-empty"><strong>先创建 SVN 账户</strong><br>添加账户后即可设置访问权限。 <button class="text-button" data-action="goto-users">管理 SVN 账户 →</button></div>`}</section>
-    <form id="advanced-access" class="access-card data-panel"><div class="access-card-heading"><div><h2>用户组与子目录授权</h2><p>用户组在所有仓库共享；子目录权限仅应用于当前仓库。</p></div></div><div class="access-section"><div class="access-section-heading"><div><h3>用户组</h3><p>将账户加入用户组，便于统一授权。</p></div><button class="button small" type="button" data-add-group>＋ 新建用户组</button></div><div id="group-list"></div></div><div class="access-section"><div class="access-section-heading"><div><h3>子目录授权</h3><p>指定以 / 开头的仓库目录，以及账户或用户组的权限。</p></div><button class="button small" type="button" data-add-path>＋ 添加目录</button></div><div id="path-list"></div></div><div class="access-actions"><span class="access-unsaved">更改后请保存，才会影响实际访问权限。</span><button class="button primary" type="submit">保存用户组与目录授权</button></div></form>
-    <form id="access-preview" class="access-card data-panel"><div class="access-card-heading"><div><h2>实际生效权限预览</h2><p>按已保存的配置查询，包含根目录、子目录与用户组规则。</p></div></div><div class="access-preview-fields"><label>SVN 账户<select name="user" required>${users.map(u => `<option value="${esc(u.name)}">${esc(u.name)}</option>`).join('')}</select></label><label>仓库路径<input name="path" value="/" placeholder="例如 /trunk" required></label><button class="button" type="submit"${users.length ? '' : ' disabled'}>查询权限</button></div><p id="access-result" class="access-result" role="status">输入路径后查询已保存的权限。</p></form>`;
-  const advanced = $('#advanced-access', panel), groupList = $('#group-list', panel), pathList = $('#path-list', panel);
-  function drawGroups() {
-    const names = Object.keys(groups);
-    groupList.innerHTML = names.length ? names.map(g => `<div class="access-item"><div class="access-item-head"><strong>@${esc(g)}</strong><button class="text-button danger-text" type="button" data-delete-group="${esc(g)}">删除用户组</button></div><div class="access-members">${users.length ? users.map(u => `<label class="access-member"><input type="checkbox" data-group="${esc(g)}" value="${esc(u.name)}"${groups[g].includes(u.name) ? ' checked' : ''}>${esc(u.name)}</label>`).join('') : '<span class="access-muted">暂无 SVN 账户</span>'}</div></div>`).join('') : '<div class="access-empty">还没有用户组。创建用户组后，可以为一组账户统一授权。</div>';
-    groupList.querySelectorAll('[data-group]').forEach(input => input.addEventListener('change', () => { const members = groups[input.dataset.group]; if (input.checked) { if (!members.includes(input.value)) members.push(input.value); } else groups[input.dataset.group] = members.filter(u => u !== input.value); }));
-    groupList.querySelectorAll('[data-delete-group]').forEach(button => button.addEventListener('click', () => { const group = button.dataset.deleteGroup; if (Object.keys(paths).some(path => Object.hasOwn(paths[path], '@' + group)) || Object.hasOwn(state.detail.permissions || {}, '@' + group)) { toast('该用户组仍有授权，请先移除其根目录和子目录授权并保存', true); return; } delete groups[group]; drawGroups(); drawPaths(); }));
+  const allPrincipals = [
+    ...users.map(u => ({ value: u.name, label: `账户 ${u.name}` })),
+    ...Object.keys(groups).map(g => ({ value: '@' + g, label: `用户组 @${g}` })),
+  ];
+  const resolveAt = (username, rules, userGroups) => {
+    const matched = [];
+    userGroups.forEach(g => { if (Object.hasOwn(rules, '@' + g)) matched.push({ perm: rules['@' + g], via: '@' + g }); });
+    if (Object.hasOwn(rules, username)) matched.push({ perm: rules[username], via: '直接授权' });
+    if (!matched.length) return null;
+    matched.sort((a, b) => b.perm.length - a.perm.length);
+    return matched[0];
+  };
+  const effectiveRows = users.map(u => {
+    const userGroups = Object.keys(groups).filter(g => (groups[g] || []).includes(u.name));
+    const rootRes = resolveAt(u.name, savedRoot, userGroups);
+    const rootPerm = rootRes ? rootRes.perm : '';
+    const subEntries = Object.keys(savedPaths).sort().map(path => {
+      const res = resolveAt(u.name, savedPaths[path] || {}, userGroups);
+      return res ? { path, perm: res.perm, via: res.via } : null;
+    }).filter(Boolean);
+    const hasRootAccess = rootPerm === 'r' || rootPerm === 'rw';
+    const hasSubAccess = subEntries.some(e => e.perm === 'r' || e.perm === 'rw');
+    if (!hasRootAccess && !hasSubAccess) return '';
+    const rootText = hasRootAccess ? `${permLabel(rootPerm)}（${rootRes.via}）` : '无权限';
+    const visibleSubs = subEntries.filter(e => e.perm === 'r' || e.perm === 'rw' || hasRootAccess);
+    return `<tr><td><strong>${esc(u.name)}</strong></td><td>${userGroups.length ? userGroups.map(g => `<span class="access-badge">@${esc(g)}</span>`).join(' ') : '<span class="muted">—</span>'}</td><td><span class="tag">${esc(enabled ? rootText : '无权限（仓库已停用）')}</span></td><td>${visibleSubs.length ? visibleSubs.map(e => `<div><code>${esc(`${e.path}：${permLabel(e.perm)}（${e.via}）`)}</code></div>`).join('') : '<span class="muted">继承根目录</span>'}</td></tr>`;
+  }).filter(Boolean).join('');
+
+  panel.innerHTML = `<div class="notice">根目录权限适用于整个仓库；子目录可单独配置。未授权账户和匿名访问默认被拒绝。用户组可在「SVN 账户」页面统一管理。<button class="text-button" type="button" data-action="goto-users">管理账户与用户组 →</button></div>
+    <form id="permissions-form" class="access-card data-panel"><div class="access-card-heading"><div><h2>仓库根目录权限</h2><p>按需添加账户或用户组并设置根目录权限。</p></div><div class="root-add-inline" id="root-add-bar"></div></div><div id="root-perm-list"></div><div class="access-actions"><span class="access-unsaved">更改后请保存，才会影响实际访问权限。</span><button class="button primary" type="submit">保存根目录权限</button></div></form>
+    <form id="advanced-access" class="access-card data-panel"><div class="access-card-heading"><div><h2>子目录授权</h2><p>指定以 / 开头的仓库目录，以及账户或用户组的权限；仅应用于当前仓库。</p></div><button class="button small" type="button" data-add-path>＋ 添加目录</button></div><div id="path-list"></div><div class="access-actions"><span class="access-unsaved">更改后请保存，才会影响实际访问权限。</span><button class="button primary" type="submit">保存目录授权</button></div></form>
+    <section class="access-card data-panel"><div class="access-card-heading"><div><h2>目前生效的权限</h2><p>仅展示当前已保存配置中拥有只读或读写权限的账户。</p></div></div>${enabled ? '' : '<div class="notice warning">当前仓库已停用，所有 SVN 客户端目前均无访问权限；重新启用后自动恢复已保存配置。</div>'}${effectiveRows ? `<div class="table-scroll"><table><thead><tr><th>SVN 账户</th><th>所属用户组</th><th>根目录权限</th><th>子目录覆盖规则</th></tr></thead><tbody>${effectiveRows}</tbody></table></div>` : '<div class="access-empty">当前没有任何账户拥有只读或读写权限。</div>'}</section>`;
+
+  const rootForm = $('#permissions-form', panel), rootAddBar = $('#root-add-bar', panel), rootList = $('#root-perm-list', panel);
+  const advanced = $('#advanced-access', panel), pathList = $('#path-list', panel);
+
+  function drawRootPerms() {
+    const entries = Object.entries(rootPerms).filter(([, perm]) => perm === 'r' || perm === 'rw');
+    const available = allPrincipals.filter(p => !Object.hasOwn(rootPerms, p.value));
+    if (allPrincipals.length) {
+      rootAddBar.innerHTML = `<select id="root-add-select" aria-label="选择要添加的账户或用户组"${available.length ? '' : ' disabled'}>${available.length ? available.map(p => `<option value="${esc(p.value)}">${esc(p.label)}</option>`).join('') : '<option value="">全部已添加</option>'}</select><button class="button small" type="button" data-add-root${available.length ? '' : ' disabled'}>＋ 添加</button>`;
+      const addBtn = $('[data-add-root]', rootAddBar);
+      if (addBtn) {
+        addBtn.onclick = () => {
+          const sel = $('#root-add-select', rootAddBar);
+          const principal = sel && sel.value;
+          if (!principal) return;
+          rootPerms[principal] = 'r';
+          drawRootPerms();
+        };
+      }
+    } else {
+      rootAddBar.innerHTML = '<button class="button small" type="button" data-action="goto-users">去创建 SVN 账户 →</button>';
+    }
+    rootList.innerHTML = entries.length
+      ? `<div class="root-perm-rules">${entries.map(([principal, perm]) => `<div class="access-rule"><span><strong>${esc(principalLabel(principal))}</strong></span><select data-root-principal="${esc(principal)}" aria-label="${esc(principal)} 的根目录权限">${rootPermOptions(perm)}</select><button class="text-button danger-text" type="button" data-remove-root="${esc(principal)}">移除</button></div>`).join('')}</div>`
+      : '<div class="access-empty">尚未添加根目录授权对象，当前所有账户默认无权限。</div>';
+    rootList.querySelectorAll('[data-root-principal]').forEach(s => s.onchange = () => { rootPerms[s.dataset.rootPrincipal] = s.value; });
+    rootList.querySelectorAll('[data-remove-root]').forEach(b => b.onclick = () => { delete rootPerms[b.dataset.removeRoot]; drawRootPerms(); });
   }
+
   function drawPaths() {
     const names = Object.keys(paths);
-    pathList.innerHTML = names.length ? names.map(path => `<div class="access-item"><div class="access-item-head"><strong class="access-path">${esc(path)}</strong><button class="text-button danger-text" type="button" data-delete-path="${esc(path)}">移除目录</button></div><div class="access-rules">${Object.entries(paths[path]).map(([principal, permission]) => `<div class="access-rule"><span>${esc(principalLabel(principal))}</span><select data-rule-path="${esc(path)}" data-rule-principal="${esc(principal)}" aria-label="${esc(path)} 中 ${esc(principal)} 的权限">${permOptions(permission)}</select><button class="text-button danger-text" type="button" data-delete-rule-path="${esc(path)}" data-delete-rule-principal="${esc(principal)}">移除</button></div>`).join('') || '<div class="access-muted">尚未添加授权对象，将继承上级目录权限。</div>'}</div><div class="access-add-rule"><label>授权对象<select data-principal-for="${esc(path)}">${users.map(u => `<option value="${esc(u.name)}">账户 ${esc(u.name)}</option>`).join('')}${Object.keys(groups).map(g => `<option value="@${esc(g)}">用户组 @${esc(g)}</option>`).join('')}</select></label><button class="button small" type="button" data-add-rule="${esc(path)}"${users.length || Object.keys(groups).length ? '' : ' disabled'}>添加授权</button></div></div>`).join('') : '<div class="access-empty">还没有子目录授权。未单独设置的目录继承上级权限。</div>';
+    pathList.innerHTML = names.length ? names.map(path => `<div class="access-item"><div class="access-item-head"><strong class="access-path">${esc(path)}</strong><button class="text-button danger-text" type="button" data-delete-path="${esc(path)}">移除目录</button></div><div class="access-rules">${Object.entries(paths[path]).map(([principal, permission]) => `<div class="access-rule"><span>${esc(principalLabel(principal))}</span><select data-rule-path="${esc(path)}" data-rule-principal="${esc(principal)}" aria-label="${esc(path)} 中 ${esc(principal)} 的权限">${permOptions(permission)}</select><button class="text-button danger-text" type="button" data-delete-rule-path="${esc(path)}" data-delete-rule-principal="${esc(principal)}">移除</button></div>`).join('') || '<div class="access-muted">尚未添加授权对象，将继承上级目录权限。</div>'}</div><div class="access-add-rule"><label>授权对象<select data-principal-for="${esc(path)}">${allPrincipals.map(p => `<option value="${esc(p.value)}">${esc(p.label)}</option>`).join('')}</select></label><button class="button small" type="button" data-add-rule="${esc(path)}"${allPrincipals.length ? '' : ' disabled'}>添加授权</button></div></div>`).join('') : '<div class="access-empty">还没有子目录授权。未单独设置的目录继承上级权限。</div>';
     pathList.querySelectorAll('[data-delete-path]').forEach(b => b.onclick = () => { delete paths[b.dataset.deletePath]; drawPaths(); });
     pathList.querySelectorAll('[data-rule-path]').forEach(s => s.onchange = () => { paths[s.dataset.rulePath][s.dataset.rulePrincipal] = s.value; });
     pathList.querySelectorAll('[data-delete-rule-path]').forEach(b => b.onclick = () => { delete paths[b.dataset.deleteRulePath][b.dataset.deleteRulePrincipal]; drawPaths(); });
     pathList.querySelectorAll('[data-add-rule]').forEach(b => b.onclick = () => { const path = b.dataset.addRule, select = [...pathList.querySelectorAll('[data-principal-for]')].find(s => s.dataset.principalFor === path), principal = select.value; if (Object.hasOwn(paths[path], principal)) return toast('该对象已有授权，请直接修改权限', true); paths[path][principal] = 'r'; drawPaths(); });
   }
-  advanced.querySelector('[data-add-group]').onclick = () => openModal('新建用户组', '<label>用户组名称<input name="group" required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}" placeholder="例如 developers"></label><p class="field-help">以英文字母开头，可包含字母、数字、连字符和下划线。</p>', async values => { const group = values.group.trim(); if (Object.hasOwn(groups, group)) throw new Error('用户组已存在'); groups[group] = []; drawGroups(); drawPaths(); });
+
+  rootForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = rootForm.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      await api(`${repoApi(state.detail.name)}/permissions`, { method: 'PUT', body: { permissions: rootPerms } });
+      state.detail.permissions = structuredClone(rootPerms);
+      renderPermissions();
+      toast('仓库根目录权限已保存');
+    } catch (error) { toast(error.message, true); }
+    finally { button.disabled = false; }
+  });
+
   advanced.querySelector('[data-add-path]').onclick = () => openModal('添加子目录', '<label>仓库目录路径<input name="path" required placeholder="例如 /trunk/project"></label><p class="field-help">从仓库根目录开始，以 / 开头。</p>', async values => { const path = values.path.trim(); if (!path.startsWith('/') || path === '/' || path.endsWith('/') || /[\[\]\\\r\n]/.test(path) || path.slice(1).split('/').some(x => !x || x === '.' || x === '..')) throw new Error('请输入有效的子目录路径，例如 /trunk/project'); if (Object.hasOwn(paths, path)) throw new Error('该目录已存在'); paths[path] = {}; drawPaths(); });
-  advanced.addEventListener('submit', async event => { event.preventDefault(); const button = advanced.querySelector('[type="submit"]'); button.disabled = true; try { const rootValues = Object.fromEntries([...panel.querySelectorAll('[data-permission-user]')].map(s => [s.dataset.permissionUser, s.value])); await api(`${repoApi(state.detail.name)}/access-rules`, { method: 'PUT', body: {groups, paths} }); state.detail.groups = groups; state.detail.pathPermissions = paths; renderPermissions(); panel.querySelectorAll('[data-permission-user]').forEach(s => { if (Object.hasOwn(rootValues, s.dataset.permissionUser)) s.value = rootValues[s.dataset.permissionUser]; }); toast('用户组与子目录授权已保存'); } catch (error) { toast(error.message, true); } finally { button.disabled = false; } });
-  $('#access-preview', panel).addEventListener('submit', async event => { event.preventDefault(); const output = $('#access-result', panel); output.textContent = '正在查询…'; try { const q = new URLSearchParams({user: event.target.elements.user.value, path: event.target.elements.path.value}); const r = await api(`${repoApi(state.detail.name)}/access-preview?${q}`); output.textContent = r.disabled ? '实际权限：无权限（仓库已停用，重新启用后恢复已保存的权限配置）' : `实际权限：${r.permission === 'rw' ? '读写' : r.permission === 'r' ? '只读' : '无权限'} · 生效路径：${r.source}`; } catch (error) { output.textContent = error.message; } });
-  const form = $('#permissions-form', panel);
-  if (form) form.addEventListener('submit', async event => { event.preventDefault(); const button = form.querySelector('[type="submit"]'), values = Object.create(null); form.querySelectorAll('[data-permission-user]').forEach(select => { if (select.value) values[select.dataset.permissionUser] = select.value; }); button.disabled = true; try { await api(`${repoApi(state.detail.name)}/permissions`, {method: 'PUT', body: {permissions: values}}); state.detail.permissions = values; toast('仓库权限已保存'); } catch (error) { toast(error.message, true); } finally { button.disabled = false; } });
-  drawGroups(); drawPaths();
+  advanced.addEventListener('submit', async event => {
+    event.preventDefault();
+    const button = advanced.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      await api(`${repoApi(state.detail.name)}/access-rules`, { method: 'PUT', body: { paths } });
+      state.detail.pathPermissions = structuredClone(paths);
+      renderPermissions();
+      toast('子目录授权已保存');
+    } catch (error) { toast(error.message, true); }
+    finally { button.disabled = false; }
+  });
+
+  drawRootPerms();
+  drawPaths();
 }
 
 function renderError(error) {
@@ -363,8 +582,8 @@ function openModal(title, body, onSubmit, accountEditor = false) {
 }
 
 function createRepository() {
-  openModal('新建版本仓库', '<label>仓库名称<input name="name" placeholder="例如 my-project" required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}" autocomplete="off"></label><p class="field-help">以英文字母开头，可包含字母、数字、连字符和下划线，最多 64 个字符。创建后需为 SVN 账户设置访问权限。</p>', async values => {
-    await api('/api/repositories', { method: 'POST', body: values });
+  openModal('新建版本仓库', '<label>仓库名称<input name="name" placeholder="例如 my-project" required maxlength="64" pattern="[A-Za-z][A-Za-z0-9_\\-]{0,63}" autocomplete="off"></label><p class="field-help">以英文字母开头，可包含字母、数字、连字符和下划线，最多 64 个字符。创建后需为 SVN 账户设置访问权限。</p><label class="checkbox-field"><input name="initLayout" type="checkbox" value="1"> <span>自动初始化标准目录结构（trunk / branches / tags）</span></label>', async values => {
+    await api('/api/repositories', { method: 'POST', body: { name: values.name, initLayout: Boolean(values.initLayout) } });
     await refreshOverview();
     await navigate('repositories');
     toast('仓库已创建，请设置访问权限');
@@ -396,21 +615,21 @@ function renameRepository(name) {
 }
 
 function deleteRepository(name) {
-  openModal('删除仓库', `<div class="notice warning">此操作将暂停 SVN 服务，将「${esc(name)}」从服务移除并撤销账户授权。版本历史副本会保留在数据目录的 deleted 回收区；已有 dump 备份不受影响。</div><p class="muted">已有客户端将无法继续访问此仓库。请输入完整仓库名称以确认。</p><label class="delete-confirm-field">仓库名称<input name="confirmName" required autocomplete="off" placeholder="${esc(name)}"></label><p class="field-help" id="repository-delete-status" role="status"></p>`, async values => {
+  openModal('删除仓库', `<div class="notice warning">此操作将暂停 SVN 服务，将「${esc(name)}」从服务移除并<strong>永久删除仓库目录及全部版本历史</strong>，无法恢复（已有 dump 备份不受影响）。</div><p class="muted">已有客户端将无法继续访问此仓库。请输入完整仓库名称以确认。</p><label class="delete-confirm-field">仓库名称<input name="confirmName" required autocomplete="off" placeholder="${esc(name)}"></label><p class="field-help" id="repository-delete-status" role="status"></p>`, async values => {
     if (values.confirmName !== name) throw new Error('仓库名称不一致，请输入完整名称');
     setRepositoryBusy(true);
-    $('#repository-delete-status').textContent = '正在移除仓库并保留历史副本，请勿关闭应用…';
+    $('#repository-delete-status').textContent = '正在永久删除仓库，请勿关闭应用…';
     try {
       const result = await api(repoApi(name), { method: 'DELETE', body: { confirmName: name } });
       await refreshOverview();
       setRepositoryBusy(false);
       await navigate('repositories');
-      toast(`仓库已移除，历史副本保存在 ${result.archivedPath}${result.warning ? `。${result.warning}` : ''}`, !!result.warning);
-      if (result.warning) content().insertAdjacentHTML('afterbegin', `<div class="notice warning" role="alert">${esc(result.warning)}。历史副本位置：${esc(result.archivedPath)}</div>`);
+      toast(result.warning ? `仓库已移除：${result.warning}` : `仓库「${name}」已永久删除`, !!result.warning);
+      if (result.warning) content().insertAdjacentHTML('afterbegin', `<div class="notice warning" role="alert">${esc(result.warning)}</div>`);
     } finally { setRepositoryBusy(false); }
   });
   const button = $('#modal-form button[type="submit"]');
-  button.textContent = '确认删除仓库';
+  button.textContent = '确认永久删除';
   button.className = 'button danger';
 }
 
@@ -533,7 +752,38 @@ function authHelp() {
 }
 
 function renderSettings(data) {
-  content().innerHTML = `<div class="settings-layout"><form id="settings-form" class="settings-card"><div class="card-heading">${icon('settings')}<div><h2>存储与连接</h2><p class="muted">保存后更新仓库地址与存放设置</p></div></div><label>仓库保存目录<input name="repositoriesPath" id="settings-repositories-path" value="${esc(data.repositoriesPath)}" required placeholder="例如 /vol1/1000/SVN"></label><p class="field-help">填写飞牛系统上的绝对路径，应用需要拥有该目录的读写权限。</p><div class="notice" id="storage-change-help">修改保存目录时，应用会暂停 SVN 服务，复制所有仓库到新目录后切换。原目录保留，不会删除旧数据。请先备份，并确认目标空间充足、无同名仓库。</div><label>SVN 连接 IP 或域名<input name="svnHost" id="settings-svn-host" value="${esc(data.svnHost || '')}" placeholder="例如 192.168.1.100 或 svn.example.com"></label><p class="field-help">仅填写主机名或 IP，不包含 svn://、端口和路径。留空使用当前访问地址的主机。此项更新复制的连接地址；域名解析和网络转发需自行配置。</p><label>SVN 服务端口<input name="svnPort" value="${esc(data.svnPort)}" readonly aria-readonly="true"></label><p class="field-help">端口由飞牛应用的配置向导设置；此处仅显示当前端口。</p><label class="checkbox-field"><input type="checkbox" name="webAuthRequired" id="settings-web-auth" ${data.webAuthRequired !== false ? 'checked' : ''}><span>启用 Web 登录验证</span></label><p class="field-help">默认开启。关闭后，任何能访问管理端口的人都无需登录即可管理仓库；不会自动继承飞牛登录会话。此设置只影响 Web 控制台，SVN 客户端仍需账户认证。</p><div class="settings-actions"><p id="settings-status" class="field-help" role="status"></p><button type="submit" class="button primary">保存设置</button></div></form><aside class="settings-aside"><div class="settings-card"><span class="setting-illustration">${icon('folder')}</span><h3>项目的位置，由你决定</h3><p class="muted">仓库目录存放完整的版本历史。更改位置前，请确认目标存储空间和目录权限。</p></div>${authHelp()}</aside></div>`;
+  const adminCard = data.hasAdmin
+    ? `<form id="admin-password-form" class="settings-card"><div class="card-heading">${icon('shield')}<div><h2>修改 Web 管理员密码</h2><p class="muted">仅修改 Web 控制台管理员登录密码，不影响 SVN 客户端账户。</p></div></div><label>当前密码<input name="currentPassword" type="password" autocomplete="current-password" required placeholder="请输入当前 Web 管理员密码"></label><label>新密码<input name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128" placeholder="12–128 个字符，首尾不能有空格"></label><label>确认新密码<input name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128" placeholder="再次输入新密码"></label><div class="settings-actions"><p id="admin-password-status" class="field-help" role="status"></p><button type="submit" class="button primary">更新管理员密码</button></div></form>`
+    : '';
+  content().innerHTML = `<div class="settings-layout"><form id="settings-form" class="settings-card"><div class="card-heading">${icon('settings')}<div><h2>存储与连接</h2><p class="muted">保存后更新仓库地址与存放设置</p></div></div><label>仓库保存目录<input name="repositoriesPath" id="settings-repositories-path" value="${esc(data.repositoriesPath)}" required placeholder="例如 /vol1/1000/SVN"></label><p class="field-help">填写飞牛系统上的绝对路径，应用需要拥有该目录的读写权限。</p><div class="notice" id="storage-change-help">修改保存目录时，应用会暂停 SVN 服务，复制所有仓库到新目录后切换。原目录保留，不会删除旧数据。请先备份，并确认目标空间充足、无同名仓库。</div><label>SVN 连接 IP 或域名<input name="svnHost" id="settings-svn-host" value="${esc(data.svnHost || '')}" placeholder="例如 192.168.1.100 或 svn.example.com"></label><p class="field-help">仅填写主机名或 IP，不包含 svn://、端口和路径。留空使用当前访问地址的主机。此项更新复制的连接地址；域名解析和网络转发需自行配置。</p><label>SVN 服务端口<input name="svnPort" value="${esc(data.svnPort)}" readonly aria-readonly="true"></label><p class="field-help">端口由飞牛应用的配置向导设置；此处仅显示当前端口。</p><label class="checkbox-field"><input type="checkbox" name="webAuthRequired" id="settings-web-auth" ${data.webAuthRequired !== false ? 'checked' : ''}><span>启用 Web 登录验证</span></label><p class="field-help">默认开启。关闭后，任何能访问管理端口的人都无需登录即可管理仓库；不会自动继承飞牛登录会话。此设置只影响 Web 控制台，SVN 客户端仍需账户认证。</p><div class="settings-actions"><p id="settings-status" class="field-help" role="status"></p><button type="submit" class="button primary">保存设置</button></div></form>${adminCard}</div>`;
+  const pwdForm = $('#admin-password-form');
+  if (pwdForm) {
+    pwdForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const values = Object.fromEntries(new FormData(pwdForm));
+      const statusEl = $('#admin-password-status', pwdForm);
+      const btn = $('button[type="submit"]', pwdForm);
+      statusEl.textContent = '';
+      if (values.newPassword !== values.confirmPassword) {
+        statusEl.textContent = '两次输入的新密码不一致';
+        return;
+      }
+      try { validatePassword(values.newPassword); }
+      catch (err) { statusEl.textContent = err.message; return; }
+      btn.disabled = true;
+      try {
+        await api('/api/admin/password', { method: 'POST', body: { currentPassword: values.currentPassword, newPassword: values.newPassword } });
+        pwdForm.reset();
+        toast('Web 管理员密码已更新');
+        statusEl.textContent = '密码已更新。';
+      } catch (error) {
+        statusEl.textContent = error.message;
+        toast(error.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
   $('#settings-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (state.settingsSaving) return;
@@ -666,6 +916,9 @@ document.addEventListener('click', async event => {
     else if (target.dataset.copy !== undefined) await copyText(target.dataset.copy);
     else if (target.dataset.path !== undefined && state.detail) await openRepository(state.detail.name, 'files', target.dataset.path);
     else if (target.dataset.tab && state.detail) { state.tab = target.dataset.tab; renderDetail(); }
+    else if (target.dataset.restoreBackup !== undefined) restoreBackup(target.dataset.restoreBackup);
+    else if (target.dataset.deleteBackup !== undefined) deleteBackup(target.dataset.deleteBackup);
+    else if (target.dataset.verify !== undefined) await verifyRepository(target.dataset.verify, target);
     else if (target.dataset.backup !== undefined) {
       target.disabled = true;
       target.textContent = '正在创建备份…';
