@@ -2,6 +2,7 @@
 import argparse
 import commit_rules
 import history
+import http_svn
 from collections import deque
 import ctypes
 import errno
@@ -416,6 +417,7 @@ class Store:
         # svnserve's built-in CRAM-MD5 authentication requires a cleartext password file.
         config = self.root / "config"
         atomic(config / "passwd", "[users]\n" + "".join(f"{u} = {p}\n" for u, p in self.state["users"].items()))
+        atomic(config / "htpasswd", http_svn.format_htpasswd(self.state["users"]))
         authz = "[groups]\n" + "".join(f"{g} = {chr(44).join(m)}\n" for g, m in self.state.get("groups", {}).items()) + "\n"
         disabled = set(self.state.get("disabled_repositories", []))
         for repo, perms in self.state["repositories"].items():
@@ -730,9 +732,27 @@ class Store:
         return {"removed": cleaned, "locks": parse_lslocks(output)}
 
 
+def _server_http_enabled(server):
+    value = getattr(server, "http_enabled", False)
+    return value if isinstance(value, bool) else False
+
+
+def _server_http_port(server):
+    value = getattr(server, "http_port", 3691)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 3691
+
+
+def _server_http_process(server):
+    proc = getattr(server, "http_process", None)
+    return proc if isinstance(proc, subprocess.Popen) else None
+
+
 def current_settings(server):
     has_admin = bool(server.store.state.get("admin"))
     return {"repositoriesPath": str(server.store.repos), "svnHost": server.svn_host, "svnPort": server.svn_port,
+            "httpEnabled": _server_http_enabled(server),
+            "httpPort": _server_http_port(server),
+            "httpAvailable": http_svn.available(),
             "webAuthRequired": server.auth_required,
             "hasAdmin": has_admin,
             "setupRequired": server.auth_required and not has_admin}
@@ -744,12 +764,16 @@ def pause_svn(server):
     if child is not None and child.poll() is None:
         child.terminate()
         child.wait(timeout=20)
+    http_svn.stop_http_svn(_server_http_process(server))
+    server.http_process = None
 
 
 def resume_svn(server):
     try:
         if not server.web_only and not server.stop_event.is_set():
             server.svn_process, _ = start_svn(server.store, server.svn_port)
+            if _server_http_enabled(server):
+                server.http_process, _ = http_svn.start_http_svn(server.store, _server_http_port(server), atomic, utf8_env)
     finally:
         server.maintenance = False
 
@@ -975,6 +999,20 @@ def save_settings(server, body):
         raise Error("Web 登录验证选项必须为布尔值")
     if server.auth_required and not auth_required and body.get("confirmDisableAuth") is not True:
         raise Error("关闭 Web 登录后，所有能访问管理端口的人均可进入；确认后才能关闭", 409)
+    old_http_enabled = _server_http_enabled(server)
+    old_http_port = _server_http_port(server)
+    http_enabled = body.get("httpEnabled", old_http_enabled)
+    if not isinstance(http_enabled, bool):
+        raise Error("HTTP SVN 启用选项必须为布尔值")
+    raw_http_port = body.get("httpPort", old_http_port)
+    try:
+        http_port = port_number(raw_http_port)
+    except ValueError:
+        raise Error("HTTP SVN 端口必须是 1024 至 65535 的整数") from None
+    if http_enabled and http_port == server.svn_port:
+        raise Error("HTTP SVN 端口不能与 svn:// 服务端口相同")
+    if http_enabled and not server.web_only and not http_svn.available():
+        raise Error("当前环境未检测到 Apache (apache2) 或 mod_dav_svn 模块，无法启用 HTTP 协议 SVN 服务", 503)
     if not server.settings_lock.acquire(blocking=False):
         raise Error("已有设置任务正在执行，请等待完成", 409)
     store = server.store
@@ -986,6 +1024,7 @@ def save_settings(server, body):
     old_host = server.svn_host
     old_auth = server.auth_required
     promoted = []
+    http_paused = False
     store.lock.acquire()
     try:
         old_text = settings_path.read_text("utf-8") if settings_path.exists() else None
@@ -1006,8 +1045,10 @@ def save_settings(server, body):
             if changing and any((destination / key).exists() for key in keys):
                 raise Error("目标目录已有同名仓库。为避免覆盖，请选择没有同名仓库的专用目录", 409)
             values = json.loads(old_text) if old_text is not None else {}
-            values.update(repos_path=str(destination), svn_host=host, web_auth_required=auth_required)
+            values.update(repos_path=str(destination), svn_host=host, web_auth_required=auth_required,
+                          http_enabled=http_enabled, http_port=http_port)
             values.setdefault("svn_port", server.svn_port)
+            http_changing = (http_enabled != old_http_enabled) or (http_enabled and http_port != old_http_port)
             if changing:
                 # Threads keep all sessions in the managed svnserve process, so
                 # stopping it also closes writers before taking the copies.
@@ -1036,8 +1077,25 @@ def save_settings(server, body):
             store.repos = destination
             server.svn_host = host
             server.auth_required = auth_required
+            server.http_enabled = http_enabled
+            server.http_port = http_port
             if changing and not server.web_only:
                 server.svn_process, _ = start_svn(store, server.svn_port)
+                if http_enabled:
+                    try:
+                        server.http_process, _ = http_svn.start_http_svn(store, http_port, atomic, utf8_env)
+                    except RuntimeError as exc:
+                        raise Error(str(exc), 400) from exc
+            elif http_changing and not server.web_only:
+                server.maintenance = True
+                http_paused = True
+                http_svn.stop_http_svn(_server_http_process(server))
+                server.http_process = None
+                if http_enabled:
+                    try:
+                        server.http_process, _ = http_svn.start_http_svn(store, http_port, atomic, utf8_env)
+                    except RuntimeError as exc:
+                        raise Error(str(exc), 400) from exc
             if not old_auth and auth_required:
                 store.sessions.clear()
             result = current_settings(server)
@@ -1048,17 +1106,24 @@ def save_settings(server, body):
         store.repos = previous
         server.svn_host = old_host
         server.auth_required = old_auth
+        server.http_enabled = old_http_enabled
+        server.http_port = old_http_port
         if saved:
             if old_text is None:
                 settings_path.unlink(missing_ok=True)
             else:
                 atomic(settings_path, old_text)
         if server.maintenance and not server.web_only and not server.stop_event.is_set():
-            # Stop any partially restarted child before restoring the original.
-            if server.svn_process is not None and server.svn_process.poll() is None:
-                server.svn_process.terminate()
-                server.svn_process.wait(timeout=20)
-            server.svn_process, _ = start_svn(store, server.svn_port)
+            if not http_paused:
+                # Stop any partially restarted child before restoring the original.
+                if server.svn_process is not None and server.svn_process.poll() is None:
+                    server.svn_process.terminate()
+                    server.svn_process.wait(timeout=20)
+                server.svn_process, _ = start_svn(store, server.svn_port)
+            http_svn.stop_http_svn(_server_http_process(server))
+            server.http_process = None
+            if old_http_enabled:
+                server.http_process, _ = http_svn.start_http_svn(store, old_http_port, atomic, utf8_env)
         if (stage is not None or promoted) and isinstance(exc, Exception):
             raise Error(f"目录切换未完成，原配置与原仓库已恢复。目标 {raw} 可能保留复制副本；请选择其他空目录重试，或核对后自行处理副本。原因：{exc}", getattr(exc, "status", 500)) from exc
         raise
@@ -1180,9 +1245,11 @@ class Handler(BaseHTTPRequestHandler):
             raise Error("请求缺少安全标记", 403)
         if parts == ["api", "health"] and method == "GET":
             child = getattr(self.server, "svn_process", None)
+            http_child = getattr(self.server, "http_process", None)
             maintenance = self.server.maintenance
-            healthy = maintenance or (self.store.available() and child is not None and child.poll() is None)
-            return self.send(200 if healthy else 503, {"ok": healthy, "maintenance": maintenance})
+            http_ok = (not getattr(self.server, "http_enabled", False)) or (http_child is not None and http_child.poll() is None)
+            healthy = maintenance or (self.store.available() and child is not None and child.poll() is None and http_ok)
+            return self.send(200 if healthy else 503, {"ok": healthy, "maintenance": maintenance, "httpEnabled": getattr(self.server, "http_enabled", False)})
         if parts == ["api", "session"] and method == "GET":
             return self.send(200, {"authenticated": self.authenticated(), "setupRequired": self.server.auth_required and not bool(self.store.state["admin"]),
                                    "authRequired": self.server.auth_required})
@@ -1248,6 +1315,9 @@ class Handler(BaseHTTPRequestHandler):
                                       "users": [{"name": u} for u in self.store.state["users"]],
                                       "groups": self.store.state.get("groups", {}),
                                       "svnAvailable": self.store.available(), "svnPort": self.server.svn_port,
+                                      "httpEnabled": getattr(self.server, "http_enabled", False),
+                                      "httpPort": getattr(self.server, "http_port", 3691),
+                                      "httpAvailable": http_svn.available(),
                                       "repositoriesPath": str(self.store.repos), "svnHost": self.server.svn_host,
                                       "webAuthRequired": self.server.auth_required})
         if parts == ["api", "repositories"] and method == "POST":
@@ -1458,6 +1528,10 @@ def main():
     parser.add_argument("--base-path", default="", help="Public gateway path, for example /app/fnsvn")
     parser.add_argument("--svn-port", type=port_number, default=os.getenv("FNSVN_SVN_PORT", "3690"),
                         help="SVN listening port (default: 3690); occupied ports fail without switching")
+    parser.add_argument("--http-enabled", action="store_true", default=None,
+                        help="Enable HTTP (WebDAV/mod_dav_svn) Subversion access")
+    parser.add_argument("--http-port", type=port_number, default=None,
+                        help="HTTP SVN listening port (default: 3691); occupied ports fail without switching")
     parser.add_argument("--repos", default=os.getenv("FNSVN_REPOS"), help="Repository storage directory (default: DATA/repos)")
     parser.add_argument("--settings-file", default=os.getenv("FNSVN_SETTINGS_FILE"), help="Persisted fnOS service settings file")
     parser.add_argument("--web-only", action="store_true", help="Development only: do not start svnserve")
@@ -1472,6 +1546,18 @@ def main():
     auth_required = saved_settings.get("web_auth_required", True)
     if not isinstance(auth_required, bool):
         raise RuntimeError("web_auth_required must be true or false in service settings")
+    env_http_enabled = os.getenv("FNSVN_HTTP_ENABLED")
+    if args.http_enabled is True:
+        http_enabled = True
+    elif env_http_enabled is not None and env_http_enabled.strip() != "":
+        http_enabled = env_http_enabled.strip().lower() in ("1", "true", "yes", "on")
+    else:
+        http_enabled = saved_settings.get("http_enabled", False)
+    if not isinstance(http_enabled, bool):
+        raise RuntimeError("http_enabled must be true or false in service settings")
+    env_http_port = os.getenv("FNSVN_HTTP_PORT")
+    raw_http_port = args.http_port if args.http_port is not None else (env_http_port if env_http_port else saved_settings.get("http_port", 3691))
+    http_port = port_number(raw_http_port)
     svn_host = connection_host(saved_settings.get("svn_host", ""))
     store = Store(args.data, args.repos or saved_settings.get("repos_path"))
     http = (UnixHTTPServer(args.unix_socket, Handler) if args.unix_socket
@@ -1481,20 +1567,30 @@ def main():
     http.settings_file = settings_file
     http.svn_host = svn_host
     http.auth_required = auth_required
+    http.http_enabled = http_enabled
+    http.http_port = http_port
+    http.http_process = None
     http.maintenance = False
     http.settings_lock = threading.Lock()
     http.stop_event = threading.Event()
     http.web_only = args.web_only
     child = None
+    http_child = None
     try:
         if not args.web_only:
             if not store.available():
                 raise RuntimeError("Subversion tools missing; check bundled native runtime or use --web-only for UI development")
             child, svn_port = start_svn(store, args.svn_port)
+            if http_enabled:
+                if http_port == svn_port:
+                    raise RuntimeError(f"HTTP SVN port {http_port} must differ from svn:// port {svn_port}")
+                http_child, http_port = http_svn.start_http_svn(store, http_port, atomic, utf8_env)
         else:
             svn_port = args.svn_port or 3690
         http.svn_process = child
         http.svn_port = svn_port
+        http.http_process = http_child
+        http.http_port = http_port
         stop = http.stop_event
 
         def shutdown(*_):
@@ -1506,6 +1602,10 @@ def main():
                 if not http.maintenance and current is not None and current.poll() is not None:
                     logging.error("svnserve exited; stopping FnSVN")
                     stop.set()
+                current_http = http.http_process
+                if not http.maintenance and http.http_enabled and current_http is not None and current_http.poll() is not None:
+                    logging.error("apache2 HTTP SVN exited; stopping FnSVN")
+                    stop.set()
             http.shutdown()
 
         signal.signal(signal.SIGTERM, shutdown)
@@ -1516,6 +1616,7 @@ def main():
         http.serve_forever(poll_interval=0.5)
     finally:
         http.server_close()
+        http_svn.stop_http_svn(getattr(http, "http_process", http_child))
         current = getattr(http, "svn_process", child)
         if current is not None and current.poll() is None:
             current.terminate()

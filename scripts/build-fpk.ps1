@@ -30,12 +30,12 @@ if (-not $SkipRuntimeBuild) {
 }
 & $PythonPath @pythonArguments (Join-Path $PSScriptRoot 'check-runtime.py') --arch $Architecture
 if ($LASTEXITCODE -ne 0) { throw 'Native runtime dependency audit failed.' }
-foreach ($command in @('python3', 'svn', 'svnadmin', 'svnlook', 'svnserve')) {
+foreach ($command in @('python3', 'svn', 'svnadmin', 'svnlook', 'svnserve', 'apache2')) {
     $binary = Join-Path $appRoot "runtime\bin\$command"
     if (-not (Test-Path -LiteralPath $binary)) { throw "Missing native runtime: $binary" }
 }
 Copy-Item -LiteralPath (Join-Path $projectRoot 'server.py') -Destination $appRoot -Force
-foreach ($module in @('history.py', 'commit_rules.py')) {
+foreach ($module in @('history.py', 'commit_rules.py', 'http_svn.py')) {
     $modulePath = Join-Path $projectRoot $module
     if (-not (Test-Path -LiteralPath $modulePath)) { throw "Missing application module: $modulePath" }
     Copy-Item -LiteralPath $modulePath -Destination $appRoot -Force

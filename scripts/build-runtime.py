@@ -96,6 +96,20 @@ def parse_index(blob):
 
 def dependencies(packages):
     selected = {}
+    provides = {}
+    for pkg_name, entry in packages.items():
+        for item in entry.get("Provides", "").split(","):
+            virtual = re.split(r"[\s:(]", item.strip())[0]
+            if virtual:
+                provides.setdefault(virtual, []).append(pkg_name)
+
+    def resolve_name(name):
+        if name in packages:
+            return name
+        providers = provides.get(name, [])
+        if "apache2-bin" in providers:
+            return "apache2-bin"
+        return providers[0] if providers else None
 
     def visit(key):
         if key in selected:
@@ -107,12 +121,12 @@ def dependencies(packages):
             if not group.strip():
                 continue
             alternatives = [re.split(r"[\s:(]", p.strip())[0] for p in group.split("|")]
-            candidate = next((p for p in alternatives if p in packages), None)
+            candidate = next((resolved for p in alternatives if (resolved := resolve_name(p)) is not None), None)
             if candidate is None:
                 raise RuntimeError(f"Cannot resolve {key}: {group}")
             visit(candidate)
 
-    for key in ("python3.11", "subversion"):
+    for key in ("python3.11", "subversion", "apache2-bin", "libapache2-mod-svn"):
         visit(key)
     return selected
 
@@ -253,13 +267,18 @@ def main():
             optional.unlink()
     bindir = runtime / "bin"
     bindir.mkdir(exist_ok=True)
-    for tool in ("python3", "svn", "svnadmin", "svnlook", "svnserve"):
-        executable = "python3.11" if tool == "python3" else tool
+    for tool in ("python3", "svn", "svnadmin", "svnlook", "svnserve", "apache2"):
+        if tool == "python3":
+            rel_exe = "usr/bin/python3.11"
+        elif tool == "apache2":
+            rel_exe = "usr/sbin/apache2"
+        else:
+            rel_exe = f"usr/bin/{tool}"
         text = '#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\n'
         text += f'export LC_ALL=C.UTF-8\nexport GCONV_PATH="$base/root/usr/lib/{triplet}/gconv"\n'
         if tool == "python3":
             text += 'export PYTHONHOME="$base/root/usr"\nexport PYTHONDONTWRITEBYTECODE=1\n'
-        text += f'exec "$base/root/lib/{triplet}/{loader}" --library-path "$base/root/lib/{triplet}:$base/root/usr/lib/{triplet}:$base/root/usr/lib/{triplet}/gconv" "$base/root/usr/bin/{executable}" "$@"\n'
+        text += f'exec "$base/root/lib/{triplet}/{loader}" --library-path "$base/root/lib/{triplet}:$base/root/usr/lib/{triplet}:$base/root/usr/lib/{triplet}/gconv" "$base/root/{rel_exe}" "$@"\n'
         (bindir / tool).write_text(text, encoding="utf-8", newline="\n")
         os.chmod(bindir / tool, 0o755)
     manifest = {"architecture": arch, "distribution": "Debian 12 bookworm", "indexes": [index, security_index],

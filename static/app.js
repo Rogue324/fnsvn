@@ -76,7 +76,8 @@ function updateStatus() {
   $('#repo-count').textContent = data.repositories.length;
   $('#logout').hidden = data.webAuthRequired === false;
   $('#service-dot').classList.toggle('offline', !data.svnAvailable);
-  $('#service-status').innerHTML = `${data.svnAvailable ? 'SVN 工具已就绪' : 'SVN 工具不可用'}<small>SVN · 端口 ${esc(data.svnPort || 3690)}</small>`;
+  const httpInfo = data.httpEnabled ? ` · HTTP ${esc(data.httpPort || 3691)}` : '';
+  $('#service-status').innerHTML = `${data.svnAvailable ? 'SVN 工具已就绪' : 'SVN 工具不可用'}<small>SVN ${esc(data.svnPort || 3690)}${httpInfo}</small>`;
   $('#service-warning').hidden = !!data.svnAvailable;
 }
 
@@ -115,20 +116,38 @@ async function navigate(view) {
   }
 }
 
-function svnServerUrl() {
+function svnHostName() {
   const rawHost = (state.overview.svnHost || location.hostname).replace(/^\[|\]$/g, '');
-  const hostname = rawHost.includes(':') ? `[${rawHost}]` : rawHost;
+  return rawHost.includes(':') ? `[${rawHost}]` : rawHost;
+}
+
+function svnServerUrl() {
+  const hostname = svnHostName();
   const port = Number(state.overview.svnPort || 3690);
   return `svn://${hostname}${port !== 3690 ? `:${port}` : ''}`;
+}
+
+function httpServerUrl() {
+  const hostname = svnHostName();
+  const port = Number(state.overview.httpPort || 3691);
+  return `http://${hostname}${port !== 80 ? `:${port}` : ''}/svn`;
 }
 
 function svnUrl(name) {
   return `${svnServerUrl()}/${encodeURIComponent(name)}`;
 }
 
+function httpSvnUrl(name) {
+  return `${httpServerUrl()}/${encodeURIComponent(name)}`;
+}
+
 function urlBox(name) {
   const url = svnUrl(name);
-  return `<div class="repo-url"><code title="${esc(url)}">${esc(url)}</code><button class="copy-button" data-copy="${esc(url)}" title="复制 SVN 地址" aria-label="复制 SVN 地址">${icon("copy")}<span>复制地址</span></button></div>`;
+  if (!state.overview.httpEnabled) {
+    return `<div class="repo-url"><code title="${esc(url)}">${esc(url)}</code><button class="copy-button" data-copy="${esc(url)}" title="复制 SVN 地址" aria-label="复制 SVN 地址">${icon("copy")}<span>复制地址</span></button></div>`;
+  }
+  const httpUrl = httpSvnUrl(name);
+  return `<div class="repo-urls"><div class="repo-url"><span class="proto-badge">SVN</span><code title="${esc(url)}">${esc(url)}</code><button class="copy-button" data-copy="${esc(url)}" title="复制 svn:// 地址" aria-label="复制 svn:// 地址">${icon("copy")}<span>复制</span></button></div><div class="repo-url"><span class="proto-badge proto-http">HTTP</span><code title="${esc(httpUrl)}">${esc(httpUrl)}</code><button class="copy-button" data-copy="${esc(httpUrl)}" title="复制 http:// 地址" aria-label="复制 http:// 地址">${icon("copy")}<span>复制</span></button></div></div>`;
 }
 
 function emptyState(symbol, title, description, action = '') {
@@ -136,7 +155,8 @@ function emptyState(symbol, title, description, action = '') {
 }
 
 function storageInfo(data) {
-  return `<div class="storage-bar"><div class="storage-location"><span class="storage-label">仓库存放目录</span><code id="repository-storage-path">${esc(data.repositoriesPath || '未提供目录信息')}</code></div><div class="storage-port"><span class="storage-label">SVN 端口</span><strong id="active-svn-port">${esc(data.svnPort || 3690)}</strong></div><button class="text-button" data-view="settings">设置保存目录 ${icon("arrow")}</button></div>`;
+  const httpPortBlock = data.httpEnabled ? `<div class="storage-port"><span class="storage-label">HTTP 端口</span><strong id="active-http-port">${esc(data.httpPort || 3691)}</strong></div>` : '';
+  return `<div class="storage-bar"><div class="storage-location"><span class="storage-label">仓库存放目录</span><code id="repository-storage-path">${esc(data.repositoriesPath || '未提供目录信息')}</code></div><div class="storage-port"><span class="storage-label">SVN 端口</span><strong id="active-svn-port">${esc(data.svnPort || 3690)}</strong></div>${httpPortBlock}<button class="text-button" data-view="settings">设置保存目录 ${icon("arrow")}</button></div>`;
 }
 
 function renderRepositories() {
@@ -755,7 +775,11 @@ function renderSettings(data) {
   const adminCard = data.hasAdmin
     ? `<form id="admin-password-form" class="settings-card"><div class="card-heading">${icon('shield')}<div><h2>修改 Web 管理员密码</h2><p class="muted">仅修改 Web 控制台管理员登录密码，不影响 SVN 客户端账户。</p></div></div><label>当前密码<input name="currentPassword" type="password" autocomplete="current-password" required placeholder="请输入当前 Web 管理员密码"></label><label>新密码<input name="newPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128" placeholder="12–128 个字符，首尾不能有空格"></label><label>确认新密码<input name="confirmPassword" type="password" autocomplete="new-password" required minlength="12" maxlength="128" placeholder="再次输入新密码"></label><div class="settings-actions"><p id="admin-password-status" class="field-help" role="status"></p><button type="submit" class="button primary">更新管理员密码</button></div></form>`
     : '';
-  content().innerHTML = `<div class="settings-layout"><form id="settings-form" class="settings-card"><div class="card-heading">${icon('settings')}<div><h2>存储与连接</h2><p class="muted">保存后更新仓库地址与存放设置</p></div></div><label>仓库保存目录<input name="repositoriesPath" id="settings-repositories-path" value="${esc(data.repositoriesPath)}" required placeholder="例如 /vol1/1000/SVN"></label><p class="field-help">填写飞牛系统上的绝对路径，应用需要拥有该目录的读写权限。</p><div class="notice" id="storage-change-help">修改保存目录时，应用会暂停 SVN 服务，复制所有仓库到新目录后切换。原目录保留，不会删除旧数据。请先备份，并确认目标空间充足、无同名仓库。</div><label>SVN 连接 IP 或域名<input name="svnHost" id="settings-svn-host" value="${esc(data.svnHost || '')}" placeholder="例如 192.168.1.100 或 svn.example.com"></label><p class="field-help">仅填写主机名或 IP，不包含 svn://、端口和路径。留空使用当前访问地址的主机。此项更新复制的连接地址；域名解析和网络转发需自行配置。</p><label>SVN 服务端口<input name="svnPort" value="${esc(data.svnPort)}" readonly aria-readonly="true"></label><p class="field-help">端口由飞牛应用的配置向导设置；此处仅显示当前端口。</p><label class="checkbox-field"><input type="checkbox" name="webAuthRequired" id="settings-web-auth" ${data.webAuthRequired !== false ? 'checked' : ''}><span>启用 Web 登录验证</span></label><p class="field-help">默认开启。关闭后，任何能访问管理端口的人都无需登录即可管理仓库；不会自动继承飞牛登录会话。此设置只影响 Web 控制台，SVN 客户端仍需账户认证。</p><div class="settings-actions"><p id="settings-status" class="field-help" role="status"></p><button type="submit" class="button primary">保存设置</button></div></form>${adminCard}</div>`;
+  const httpUnavailable = data.httpAvailable === false && !data.httpEnabled;
+  const httpHelp = data.httpAvailable === false
+    ? '当前环境未检测到 Apache (apache2) 或 mod_dav_svn 模块，无法启用 HTTP 协议访问。'
+    : '启用后可通过 http://主机:端口/svn/仓库名 访问，与 svn:// 共用相同的 SVN 账户和权限。';
+  content().innerHTML = `<div class="settings-layout"><form id="settings-form" class="settings-card"><div class="card-heading">${icon('settings')}<div><h2>存储与连接</h2><p class="muted">保存后更新仓库地址与存放设置</p></div></div><label>仓库保存目录<input name="repositoriesPath" id="settings-repositories-path" value="${esc(data.repositoriesPath)}" required placeholder="例如 /vol1/1000/SVN"></label><p class="field-help">填写飞牛系统上的绝对路径，应用需要拥有该目录的读写权限。</p><div class="notice" id="storage-change-help">修改保存目录时，应用会暂停 SVN 服务，复制所有仓库到新目录后切换。原目录保留，不会删除旧数据。请先备份，并确认目标空间充足、无同名仓库。</div><label>SVN 连接 IP 或域名<input name="svnHost" id="settings-svn-host" value="${esc(data.svnHost || '')}" placeholder="例如 192.168.1.100 或 svn.example.com"></label><p class="field-help">仅填写主机名或 IP，不包含协议、端口和路径。留空使用当前访问地址的主机。此项更新复制的连接地址；域名解析和网络转发需自行配置。</p><label>SVN 服务端口（svn://）<input name="svnPort" value="${esc(data.svnPort)}" readonly aria-readonly="true"></label><p class="field-help">端口由飞牛应用的配置向导设置；此处仅显示当前端口。</p><label class="checkbox-field"><input type="checkbox" name="httpEnabled" id="settings-http-enabled" ${data.httpEnabled ? 'checked' : ''} ${httpUnavailable ? 'disabled' : ''}><span>启用 HTTP 协议访问（http://）</span></label><p class="field-help">${esc(httpHelp)}</p><label>HTTP 服务端口（http://）<input name="httpPort" id="settings-http-port" type="number" min="1024" max="65535" value="${esc(data.httpPort || 3691)}" ${httpUnavailable ? 'disabled' : ''}></label><p class="field-help">端口范围 1024–65535，不能与 svn:// 端口相同。保存后立即生效，无需重启应用。</p><label class="checkbox-field"><input type="checkbox" name="webAuthRequired" id="settings-web-auth" ${data.webAuthRequired !== false ? 'checked' : ''}><span>启用 Web 登录验证</span></label><p class="field-help">默认开启。关闭后，任何能访问管理端口的人都无需登录即可管理仓库；不会自动继承飞牛登录会话。此设置只影响 Web 控制台，SVN 客户端仍需账户认证。</p><div class="settings-actions"><p id="settings-status" class="field-help" role="status"></p><button type="submit" class="button primary">保存设置</button></div></form>${adminCard}</div>`;
   const pwdForm = $('#admin-password-form');
   if (pwdForm) {
     pwdForm.addEventListener('submit', async event => {
@@ -791,6 +815,9 @@ function renderSettings(data) {
     const values = Object.fromEntries(new FormData(form));
     delete values.svnPort;
     values.webAuthRequired = $('#settings-web-auth', form).checked;
+    values.httpEnabled = $('#settings-http-enabled', form).checked;
+    const httpPortInput = $('#settings-http-port', form);
+    values.httpPort = httpPortInput && httpPortInput.value !== '' ? Number(httpPortInput.value) : (data.httpPort || 3691);
     const continueSave = async () => {
     const migrating = values.repositoriesPath.trim() !== data.repositoriesPath && state.overview.repositories.length > 0;
     if (migrating) {

@@ -86,6 +86,21 @@ class WizardSettings(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "仓库目录必须与应用配置和备份目录分开"):
                 self.apply()
 
+    def test_http_svn_wizard_settings_and_conflict_validation(self):
+        os.environ.update(wizard_svn_port="13690", wizard_http_enabled="enabled", wizard_http_port="13690")
+        with self.assertRaisesRegex(ValueError, "不能与 svn:// 服务端口相同"):
+            self.apply()
+        os.environ.update(wizard_http_port="13691")
+        saved = self.apply()
+        self.assertTrue(saved["http_enabled"])
+        self.assertEqual(13691, saved["http_port"])
+        os.environ.update(wizard_http_enabled="", wizard_http_port="")
+        with patch.object(sys, "argv", ["service-settings.py", "run"]), patch.object(settings.os, "execv") as execute:
+            settings.main()
+        arguments = execute.call_args.args[1]
+        self.assertIn("--http-enabled", arguments)
+        self.assertEqual("13691", arguments[arguments.index("--http-port") + 1])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

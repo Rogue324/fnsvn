@@ -19,6 +19,38 @@
         ]
       },
       {
+        "type": "select",
+        "field": "wizard_http_enabled",
+        "label": "HTTP 协议访问（http://）",
+        "initValue": "keep",
+        "options": [
+          {
+            "label": "保留当前设置",
+            "value": "keep"
+          },
+          {
+            "label": "启用（开放 http://.../svn/仓库名）",
+            "value": "enabled"
+          },
+          {
+            "label": "关闭（仅使用 svn://）",
+            "value": "disabled"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_http_port",
+        "label": "HTTP SVN 端口（留空保留已有值）",
+        "initValue": "",
+        "rules": [
+          {
+            "pattern": "^[0-9]*$",
+            "message": "请输入 1024 至 65535 的整数；留空使用默认值或保留已有值。"
+          }
+        ]
+      },
+      {
         "type": "text",
         "field": "wizard_repos_path",
         "label": "仓库存放目录（绝对路径，可留空）",

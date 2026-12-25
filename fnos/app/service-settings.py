@@ -27,7 +27,21 @@ def settings():
         raise ValueError("网页登录验证选项无效。")
     if auth_choice != "keep":
         auth = auth_choice == "enabled"
-    return path, {"svn_port": int(port), "repos_path": str(root), "svn_host": current.get("svn_host", ""),
+    http_enabled = current.get("http_enabled", False)
+    if not isinstance(http_enabled, bool):
+        raise ValueError("HTTP SVN 启用配置必须为布尔值。")
+    http_choice = os.environ.get("wizard_http_enabled", "").strip() or "keep"
+    if http_choice not in ("enabled", "disabled", "keep"):
+        raise ValueError("HTTP SVN 启用选项无效。")
+    if http_choice != "keep":
+        http_enabled = http_choice == "enabled"
+    http_port = os.environ.get("wizard_http_port", "").strip() or str(current.get("http_port", 3691))
+    if not http_port.isascii() or not http_port.isdecimal() or not 1024 <= int(http_port) <= 65535:
+        raise ValueError("HTTP SVN 端口必须是 1024 至 65535 的整数。")
+    if http_enabled and int(http_port) == int(port):
+        raise ValueError("HTTP SVN 端口不能与 svn:// 服务端口相同。")
+    return path, {"svn_port": int(port), "http_enabled": http_enabled, "http_port": int(http_port),
+                  "repos_path": str(root), "svn_host": current.get("svn_host", ""),
                   "web_auth_required": auth}
 
 
@@ -67,6 +81,8 @@ def main():
     # Startup uses persisted settings only; old wizard environment cannot override them.
     if action == "run":
         os.environ.pop("wizard_svn_port", None)
+        os.environ.pop("wizard_http_enabled", None)
+        os.environ.pop("wizard_http_port", None)
         os.environ.pop("wizard_repos_path", None)
         os.environ.pop("wizard_web_auth", None)
     path, value = settings()
@@ -87,10 +103,15 @@ def main():
         app = Path(os.environ["TRIM_APPDEST"])
         # Re-enter the wrapper so the bundled ELF loader and library paths survive exec.
         python = str(app / "runtime" / "bin" / "python3")
-        os.execv(python, [python, "-u", str(app / "server.py"),
-                 "--data", str(path.parent / "data"), "--unix-socket", str(app / "app.sock"),
-                 "--base-path", "/app/fnsvn",
-                 "--svn-port", str(value["svn_port"]), "--repos", value["repos_path"], "--settings-file", str(path)])
+        argv = [python, "-u", str(app / "server.py"),
+                "--data", str(path.parent / "data"), "--unix-socket", str(app / "app.sock"),
+                "--base-path", "/app/fnsvn",
+                "--svn-port", str(value["svn_port"]),
+                "--http-port", str(value["http_port"]),
+                "--repos", value["repos_path"], "--settings-file", str(path)]
+        if value["http_enabled"]:
+            argv.append("--http-enabled")
+        os.execv(python, argv)
     else:
         raise ValueError("Unknown settings action")
 

@@ -54,10 +54,18 @@ for path in root.rglob("*"):
 assert not missing, f"Missing shared libraries: {missing}"
 for binary in ("python3.11", "svn", "svnadmin", "svnlook", "svnserve"):
     assert (root / "usr/bin" / binary).is_file(), binary
+assert (root / "usr/sbin/apache2").is_file(), "usr/sbin/apache2"
+for module in ("mod_dav.so", "mod_dav_svn.so", "mod_authz_svn.so", "mod_auth_basic.so", "mod_authn_file.so"):
+    assert (root / "usr/lib/apache2/modules" / module).is_file(), module
 assert (root / "lib" / triplet / loader).is_file()
-for tool in ("python3", "svn", "svnadmin", "svnlook", "svnserve"):
-    executable = "python3.11" if tool == "python3" else tool
-    expected_exec = f'exec "$base/root/lib/{triplet}/{loader}" --library-path "$base/root/lib/{triplet}:$base/root/usr/lib/{triplet}:$base/root/usr/lib/{triplet}/gconv" "$base/root/usr/bin/{executable}" "$@"'
+for tool in ("python3", "svn", "svnadmin", "svnlook", "svnserve", "apache2"):
+    if tool == "python3":
+        rel_exe = "usr/bin/python3.11"
+    elif tool == "apache2":
+        rel_exe = "usr/sbin/apache2"
+    else:
+        rel_exe = f"usr/bin/{tool}"
+    expected_exec = f'exec "$base/root/lib/{triplet}/{loader}" --library-path "$base/root/lib/{triplet}:$base/root/usr/lib/{triplet}:$base/root/usr/lib/{triplet}/gconv" "$base/root/{rel_exe}" "$@"'
     expected_gconv = f'export GCONV_PATH="$base/root/usr/lib/{triplet}/gconv"'
     wrapper = (runtime / "bin" / tool).read_text(encoding="utf-8").splitlines()
     if expected_exec not in wrapper or expected_gconv not in wrapper:

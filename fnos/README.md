@@ -16,7 +16,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-fpk.ps1
 
 通过飞牛应用中心手动安装该 FPK，在向导填写 SVN 端口，并选择是否启用网页管理登录验证（默认启用）。端口范围 1024–65535；仓库默认位于应用私有目录，安装后可在网页「系统设置」修改目录，自定义目录须事先授予应用用户读写权限。点击入口会在飞牛内部 iframe 窗口打开管理页；启用登录验证时需设置独立管理员账号，再创建仓库、用户和授权。SVN 客户端使用管理页显示的实际端口连接。
 
-配置保存到 `${TRIM_PKGVAR}/service-settings.json`，包含 `svn_port`、`repos_path`、`svn_host`、`web_auth_required`，由包内helper及后端读取；不作为Shell代码执行。安装向导提供端口及网页登录验证字段；配置和升级向导还提供目录字段，留空保留已有端口和目录，登录验证默认选择「保留当前设置」。旧配置缺少 `web_auth_required` 时按启用处理，Web设置的连接IP/域名也会保留。修改端口后在应用中心重新启动。后端不自动换端口，避免客户端地址悄然改变。
+配置保存到 `${TRIM_PKGVAR}/service-settings.json`，包含 `svn_port`、`http_enabled`、`http_port`、`repos_path`、`svn_host`、`web_auth_required`，由包内helper及后端读取；不作为Shell代码执行。安装向导提供 SVN 端口、可选 HTTP 协议开关与端口（默认 `3691`）及网页登录验证字段；配置和升级向导还提供目录字段，留空保留已有端口和目录，开关选项默认选择「保留当前设置」。旧配置缺少 `web_auth_required` 时按启用处理，缺少 `http_enabled` 时按关闭处理，Web设置的连接IP/域名也会保留。修改 SVN 端口后在应用中心重新启动；HTTP 协议开关与 HTTP 端口也可在网页「系统设置」中即时修改生效。
 
 安装后也可在网页「系统设置」启用或关闭网页管理登录验证。关闭后，任何通过飞牛 NAS 会话校验且能访问 FnSVN 入口的人均可直接管理仓库、账号及系统设置。此开关只关闭应用自身的管理员登录，网关仍校验飞牛会话；NAS 登录不会自动授予应用业务权限。SVN 客户端仍按仓库账号及权限认证。
 
@@ -24,9 +24,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build-fpk.ps1
 
 标准入口为同域 iframe，`app/ui/config` 声明 `gatewayPrefix=/app/fnsvn`、`gatewaySocket=app.sock`、`url=/app/fnsvn`。浏览器沿用飞牛当前访问域名和 HTTP/HTTPS 协议；飞牛先校验 NAS 登录态，再保留 `/app/fnsvn` 前缀转发至 Unix Socket。前后端的静态资源、API、会话 Cookie 和备份下载均使用此前缀。
 
-统一网关仅代理 Web 管理 HTTP 请求。`svn://` 使用独立 TCP 服务，远程检出、提交仍需 VPN 或其他受控网络访问 SVN 端口。统一网关的实际远程入口需在目标 fnOS 设备验证，不能由本地测试替代。
+统一网关仅代理 Web 管理 HTTP 请求。`svn://` 与可选的 HTTP SVN（`http://<主机>:<http_port>/svn/<仓库名>`）均使用独立 TCP 端口，远程检出、提交仍需 VPN、反向代理或其他受控网络访问对应端口。统一网关的实际远程入口需在目标 fnOS 设备验证，不能由本地测试替代。
 
-包内 `runtime/bin` 提供 `python3`、`svn`、`svnadmin`、`svnlook`、`svnserve` 启动包装器；`runtime/root` 提供对应原生程序、Python 标准库和动态链接库。运行库包装器使用自带 Linux 动态加载器及私有库路径，不安装全局系统软件。安装及升级回调只修正应用目录内的执行权限并检查运行库，不需要 root。
+包内 `runtime/bin` 提供 `python3`、`svn`、`svnadmin`、`svnlook`、`svnserve`、`apache2` 启动包装器；`runtime/root` 提供对应原生程序、Python 标准库、Apache `mod_dav_svn` 模块和动态链接库。运行库包装器使用自带 Linux 动态加载器及私有库路径，不安装全局系统软件。安装及升级回调只修正应用目录内的执行权限并检查运行库，不需要 root。
 
 ## 运行控制和数据
 

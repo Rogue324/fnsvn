@@ -18,10 +18,11 @@ esac
 # Only package-local files are touched; no system installation is required.
 find "$APP" -type d -exec chmod u+rwx,go-w {} +
 find "$APP" -type f -exec chmod u+rw,go-w {} +
-find "$APP/runtime" -type f \( -path '*/bin/*' -o -name 'ld-linux*.so*' -o -name 'ld-*.so*' \) -exec chmod u+x {} +
+find "$APP/runtime" -type f \( -path '*/bin/*' -o -path '*/sbin/*' -o -name 'ld-linux*.so*' -o -name 'ld-*.so*' \) -exec chmod u+x {} +
 export PATH="$APP/runtime/bin:$PATH"
 "$APP/runtime/bin/python3" -c 'import sqlite3,ssl,hashlib; hashlib.scrypt(b"probe",salt=b"runtime-check",n=16384,r=8,p=1); print("Python runtime OK")' || fail 'Bundled Python cannot run on this NAS. Inspect runtime dependencies and execution permissions.'
 for command in svn svnadmin svnlook svnserve; do
     "$APP/runtime/bin/$command" --version --quiet >/dev/null || fail "Bundled $command cannot run on this NAS."
 done
+"$APP/runtime/bin/apache2" -v >/dev/null || fail 'Bundled apache2 cannot run on this NAS.'
 mkdir -p "$VAR/data" "$VAR/logs" || fail 'Cannot initialize package-owned data directories.'

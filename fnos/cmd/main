@@ -50,7 +50,7 @@ case "${1:-}" in
             fail 'FnSVN process exists but is unhealthy. Stop the application, inspect logs, and restart.'
         fi
         [ -x "$PYTHON" ] || fail 'Bundled Python runtime is missing or not executable. Reinstall this application.'
-        for command in svn svnadmin svnlook svnserve; do
+        for command in svn svnadmin svnlook svnserve apache2; do
             [ -x "$APP/runtime/bin/$command" ] || fail "Bundled SVN command is missing: $command"
         done
         mkdir -p "$VAR/data" "$VAR/logs" || fail 'Cannot create application data and log directories.'

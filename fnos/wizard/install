@@ -19,8 +19,36 @@
         ]
       },
       {
+        "type": "select",
+        "field": "wizard_http_enabled",
+        "label": "HTTP 协议访问（http://）",
+        "initValue": "disabled",
+        "options": [
+          {
+            "label": "关闭（仅启用 svn://）",
+            "value": "disabled"
+          },
+          {
+            "label": "启用（同时开放 http://.../svn/仓库名）",
+            "value": "enabled"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "field": "wizard_http_port",
+        "label": "HTTP SVN 端口（默认 3691）",
+        "initValue": "3691",
+        "rules": [
+          {
+            "pattern": "^[0-9]*$",
+            "message": "请输入 1024 至 65535 的整数，且不能与 SVN 端口相同。"
+          }
+        ]
+      },
+      {
         "type": "tips",
-        "helpText": "仓库默认保存在应用私有目录。安装后可在 FnSVN 网页的「系统设置」中更改保存目录。"
+        "helpText": "仓库默认保存在应用私有目录。安装后可在 FnSVN 网页的「系统设置」中更改保存目录或随时开关 HTTP 协议访问。"
       },
       {
         "type": "select",
